@@ -135,9 +135,15 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
       await this.pause(d,'Nilai sensor PPM/pH tidak valid. Otomatis dijeda.');return;
     }
     let phase:'ppm'|'ph'|undefined;
-    const ppmCorrecting=c.ppmEnabled && (reading.tds!<targets.ppmMin || state.ppmCorrecting===true && reading.tds!<targets.ppmMax);
+    const ppmMid=(targets.ppmMin+targets.ppmMax)/2;
+    const phMid=(targets.phMin+targets.phMax)/2;
+    // Each fresh sample drives a bounded dose; no assumed ml-to-PPM/pH conversion.
+    const ppmCorrecting=c.ppmEnabled && reading.tds!<ppmMid;
+    // A small central band avoids alternating Up/Down due to sensor rounding.
+    const phBand=Math.min(0.05,(targets.phMax-targets.phMin)/10);
+    const phCorrecting=c.phEnabled ? (reading.ph!<phMid-phBand-1e-9?'phUp':reading.ph!>phMid+phBand+1e-9?'phDown':undefined) : undefined;
     if(ppmCorrecting) phase='ppm';
-    else if(c.phEnabled && (reading.ph!<targets.phMin || reading.ph!>targets.phMax)) phase='ph';
+    else if(phCorrecting) phase='ph';
     if(!phase) {
       await this.devices.update(d.id,{automaticState:{cycles:0,lastReadingId:reading.id,lastSensorReport:sensorReport,message:c.ppmEnabled && reading.tds!>targets.ppmMax?'PPM di atas target. Penambahan nutrisi berhenti; periksa pengenceran air.':'Target stabil. Memantau sensor.'}});return;
     }
@@ -149,7 +155,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
       const plan=this.nutrients.plan(d,c.abDoseLiters);
       await this.nutrients.start(d.id,{liters:c.abDoseLiters,newWater:false,mode:'correction',requestId:`auto-ppm-${d.id}-${reading.id}-${Date.now()}`,calibrationKey:plan.calibrationKey},d.ownerId,true);
     } else {
-      const channel=reading.ph!<targets.phMin?'phUp':'phDown';
+      const channel=phCorrecting!;
       const plan=this.nutrients.phPlan(d,channel,c.phDoseMl);
       if(plan.seconds!>60)throw new Error('Dose too long');
       await this.nutrients.startPh(d.id,{channel,ml:c.phDoseMl,requestId:`auto-ph-${d.id}-${reading.id}-${Date.now()}`,calibrationKey:plan.calibrationKey},d.ownerId,true);

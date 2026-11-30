@@ -70,6 +70,17 @@ export class SensorReading {
   @Column('real', { nullable: true })
   mcbCurrent: number | null;
 
+  @Column('real', { nullable: true })
+  mcbEnergy: number | null;
+  @Column('real', { nullable: true })
+  systemPower: number | null;
+  @Column('real', { nullable: true })
+  systemEnergy: number | null;
+  @Column('text', { nullable: true })
+  mcbEnergyMeter: string | null;
+  @Column('text', { nullable: true })
+  systemEnergyMeter: string | null;
+
   /** Jalur masuk data: http (ESP32 REST), mqtt, atau ha (Home Assistant) */
   @Column({ type: 'varchar', default: 'http' })
   source: ReadingSource;

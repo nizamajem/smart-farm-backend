@@ -209,7 +209,7 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
     const skipped: { deviceId: number; reason: string }[] = [];
 
     for (const device of devices) {
-      const values: Partial<Record<(typeof HA_METRICS)[number] | 'mcbPower' | 'mcbVoltage' | 'mcbCurrent', number>> = {};
+      const values: Partial<Record<(typeof HA_METRICS)[number] | 'mcbPower' | 'mcbVoltage' | 'mcbCurrent' | 'mcbEnergy' | 'systemPower' | 'systemEnergy', number>> = {};
       const missing: string[] = [];
       const raw: Record<string, unknown> = {};
       let latest = 0;
@@ -251,8 +251,8 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
         latest = Math.max(latest, Date.parse(s.last_reported ?? s.last_updated) || 0);
         raw[entityId!] = { state: s.state, unit: s.attributes?.unit_of_measurement, last_updated: s.last_updated };
       }
-      for (const [kind, column] of [['power','mcbPower'],['voltage','mcbVoltage'],['current','mcbCurrent']] as const) {
-        const entity = device.haMcbSensors?.[kind];
+      for (const [key, kind, column] of [['power','power','mcbPower'],['energy','energy','mcbEnergy'],['voltage','voltage','mcbVoltage'],['current','current','mcbCurrent'],['systemPower','power','systemPower'],['systemEnergy','energy','systemEnergy']] as const) {
+        const entity = device.haMcbSensors?.[key];
         if (!entity) continue;
         const state = byId.get(entity);
         const metric = mcbMetric(state, kind);
@@ -267,7 +267,10 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
         halog('warn', `Dilewati "${device.name}" — ${reason}`, raw);
         continue;
       }
-      await this.readings.save(this.readings.create({ deviceId: device.id, ...values, source: 'ha' }));
+      await this.readings.save(this.readings.create({ deviceId: device.id, ...values,
+        mcbEnergyMeter: values.mcbEnergy != null ? device.haMcbSensors?.energy : null,
+        systemEnergyMeter: values.systemEnergy != null ? device.haMcbSensors?.systemEnergy : null,
+        source: 'ha' }));
       halog('info', `✓ Data "${device.name}" tersimpan`, { tersimpan: values, mentah: raw });
       await this.devices.update(device.id, { lastSeenAt: latest ? new Date(latest) : new Date() });
       inserted++;

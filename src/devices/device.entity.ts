@@ -47,7 +47,7 @@ export class Device {
   haMcbEntity: string | null;
 
   @Column('simple-json', { nullable: true })
-  haMcbSensors: { power?: string; energy?: string; voltage?: string; current?: string } | null;
+  haMcbSensors: { power?: string; energy?: string; voltage?: string; current?: string; systemPower?: string; systemEnergy?: string } | null;
 
   @Column('simple-json', { nullable: true })
   accessories: import('./panel-accessories').PanelAccessories | null;

@@ -17,6 +17,8 @@ export class HaMcbCommandDto {
 }
 
 export class HaMcbSensorsDto {
+  @IsOptional() @IsString() @Matches(/^(?:sensor\.[a-z0-9_]+)?$/) systemPower?: string;
+  @IsOptional() @IsString() @Matches(/^(?:sensor\.[a-z0-9_]+)?$/) systemEnergy?: string;
   @IsString()
   @Matches(/^(?:sensor\.[a-z0-9_]+)?$/)
   power: string;

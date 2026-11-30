@@ -159,16 +159,24 @@ export class HaRelayService implements OnModuleDestroy {
       energy: metric(device.haMcbSensors?.energy, 'energy'),
       voltage: metric(device.haMcbSensors?.voltage, 'voltage'),
       current: metric(device.haMcbSensors?.current, 'current'),
+      system: {
+        power: metric(device.haMcbSensors?.systemPower, 'power'),
+        energy: metric(device.haMcbSensors?.systemEnergy, 'energy'),
+      },
     };
   }
 
-  async saveMcbSensors(id: number, sensors: { power: string; energy: string; voltage?: string; current?: string }) {
+  async saveMcbSensors(id: number, sensors: { power: string; energy: string; voltage?: string; current?: string; systemPower?: string; systemEnergy?: string }) {
+    const device = await this.devices.findOneByOrFail({id});
+    // Older clients omit system mappings. Validate the merged result as well.
+    sensors = { ...device.haMcbSensors, ...Object.fromEntries(Object.entries(sensors).filter(([, value]) => value !== undefined)) } as typeof sensors;
     const states = Object.values(sensors).some(Boolean) ? await this.request<HaState[]>('/states') : [];
-    for (const key of ['power', 'energy', 'voltage', 'current'] as const) {
+    for (const key of ['power', 'energy', 'voltage', 'current', 'systemPower', 'systemEnergy'] as const) {
       if (!sensors[key]) continue;
       const state = states.find(s => s.entity_id === sensors[key]);
-      const units = {power:['W','kW'],energy:['Wh','kWh'],voltage:['V','mV','kV'],current:['A','mA']}[key];
-      if (!state || !units.includes(state.attributes.unit_of_measurement || '')) throw new BadRequestException(`Pilih sensor ${{power:'daya W/kW',energy:'energi Wh/kWh',voltage:'tegangan V',current:'arus A'}[key]} yang sesuai`);
+      const kind = key === 'systemPower' ? 'power' : key === 'systemEnergy' ? 'energy' : key;
+      const units = {power:['W','kW'],energy:['Wh','kWh'],voltage:['V','mV','kV'],current:['A','mA']}[kind];
+      if (!state || !units.includes(state.attributes.unit_of_measurement || '')) throw new BadRequestException(`Pilih sensor ${{power:'daya W/kW',energy:'energi Wh/kWh',voltage:'tegangan V',current:'arus A'}[kind]} yang sesuai`);
     }
     if (new Set(Object.values(sensors).filter(Boolean)).size !== Object.values(sensors).filter(Boolean).length) throw new BadRequestException('Pilih sensor listrik yang berbeda untuk tiap parameter');
     const selected = Object.values(sensors).filter(Boolean);

@@ -7,6 +7,24 @@ const { User } = require('../dist/users/user.entity');
 const { RelayCommand } = require('../dist/devices/relay-command.entity');
 const { HaRelayService } = require('../dist/home-assistant/ha-relay.service');
 const { NutrientsService } = require('../dist/devices/nutrients.service');
+
+test('three measured trials produce pooled A/B and corrected pH timing', () => {
+  const service = new NutrientsService({}, {}, {});
+  const device = {
+    nutrientRecipe: { version: 2, waterLiters: 1, aMl: 10, bMl: 10 },
+    dosingPumps: { a: { seconds: 30, ml: 165 }, b: { seconds: 30, ml: 165 }, phUp: { seconds: 117.3, ml: 160 }, phDown: { seconds: 117.3, ml: 160 } },
+    haRelays: { relay1: 'switch.a', relay2: 'switch.b', relay3: 'switch.up', relay4: 'switch.down' },
+  };
+  const ab = service.plan(device, 1);
+  assert.equal(ab.ready, true);
+  assert.equal(ab.aSeconds, 1.818);
+  assert.equal(ab.bSeconds, 1.818);
+  for (const channel of ['phUp', 'phDown']) {
+    const ph = service.phPlan(device, channel, 10);
+    assert.equal(ph.ready, true);
+    assert.equal(ph.seconds, 7.331);
+  }
+});
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 test('main water liters, concentrate ml and pump seconds are independent units', () => {
