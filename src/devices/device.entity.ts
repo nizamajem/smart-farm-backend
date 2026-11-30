@@ -59,6 +59,12 @@ export class Device {
   automaticState: import('./automatic-nutrients').AutomaticState | null;
 
   @Column('simple-json', { nullable: true })
+  blowerAutomation: { enabled: boolean; onTemperature: number; offTemperature: number } | null;
+
+  @Column('simple-json', { nullable: true })
+  blowerAutomationState: { message: string; temperature?: number; checkedAt?: string; state?: string } | null;
+
+  @Column('simple-json', { nullable: true })
   nutrientSettingsHistory: {savedAt:string;config:import('./automatic-nutrients').AutomaticNutrientsDto;recipe:Device['nutrientRecipe']}[] | null;
 
   @Column('simple-json', { nullable: true })

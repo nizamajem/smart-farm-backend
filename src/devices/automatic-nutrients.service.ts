@@ -5,13 +5,19 @@ import { Device } from './device.entity';
 import { SensorReading } from './sensor-reading.entity';
 import { NutrientsService } from './nutrients.service';
 import { AutomaticNutrientsDto, plantAge, nutrientRange } from './automatic-nutrients';
+import { PanelAccessoriesService } from './panel-accessories.service';
 
 @Injectable()
 export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private readonly locks = new Set<number>();
   private stopping = false;
-  constructor(@InjectRepository(Device) private devices: Repository<Device>, @InjectRepository(SensorReading) private readings: Repository<SensorReading>, private nutrients: NutrientsService) {}
+  constructor(@InjectRepository(Device) private devices: Repository<Device>, @InjectRepository(SensorReading) private readings: Repository<SensorReading>, private nutrients: NutrientsService, private accessories: PanelAccessoriesService) {}
+
+  private async circulationReady(d: Device): Promise<boolean> {
+    try { return await this.accessories.circulationRunning(d); }
+    catch { return false; }
+  }
   async onModuleInit() {
     // Restart requires an explicit re-enable, after existing dosing jobs recover.
     for (const d of await this.devices.find()) if (d.automaticNutrients?.enabled) {
@@ -55,6 +61,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
         if(hst!=null && (hst<(config.fromDay??0) || hst>(config.toDay??3650))) throw new BadRequestException('HST saat ini berada di luar durasi pengaturan.');
         if (!config.ppmEnabled && !config.phEnabled) throw new BadRequestException('Pilih otomatis PPM atau pH.');
         if (d.lastMix?.status==='running' || d.lastPhDose?.status==='running') throw new ConflictException('Tunggu penambahan larutan selesai sebelum mengaktifkan otomatis.');
+        if (!await this.circulationReady(d)) throw new BadRequestException('Nyalakan Pompa Sirkulasi dan pastikan statusnya ON sebelum mengaktifkan otomatis. Hubungkan pompa pada Smart Plug 2 di pengaturan alat.');
         if (stages.length && !stages.some(s=>plantAge(config.plantedOn)!>=s.fromDay && plantAge(config.plantedOn)!<=s.toDay)) throw new BadRequestException('HST saat ini belum memiliki target. Tambahkan tahap HST.');
         if (config.ppmEnabled) {
           const plan=this.nutrients.plan(d,config.abDoseLiters);
@@ -93,6 +100,11 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     const state=d.automaticState || {cycles:0,message:''};
     const targets=this.status(d).targets;
     if(!targets) {await this.pause(d,'Durasi HST berakhir atau belum ada aturan pada HST ini. Otomatis dijeda.');return;}
+    // Check even during dosing/settling and before cached-reading early returns.
+    if (!await this.circulationReady(d)) {
+      await this.pause(d,'Pompa Sirkulasi mati atau statusnya belum terkonfirmasi ON. Dosis dihentikan dan otomatis dijeda. Nyalakan sirkulasi lalu aktifkan otomatis kembali.');
+      return;
+    }
     if(d.lastMix?.status==='running' || d.lastPhDose?.status==='running')return;
     let waitUntil=state.waitUntil;
     if(state.phase) {
@@ -149,6 +161,10 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     }
     if(state.cycles>=c.maxCycles) {await this.pause(d,'Batas siklus tercapai. Periksa sensor dan larutan sebelum mengaktifkan kembali.');return;}
     if(this.stopping || !(await this.devices.findOneByOrFail({id:d.id})).automaticNutrients?.enabled)return;
+    if (!await this.circulationReady(await this.devices.findOneByOrFail({id:d.id}))) {
+      await this.pause(d,'Pompa Sirkulasi belum terkonfirmasi ON. Otomatis dijeda sebelum menambahkan larutan.');
+      return;
+    }
     // Reserve durable cycle before dispatch; a restart never repeats the dose.
     await this.devices.update(d.id,{automaticState:{cycles:state.cycles+1,lastReadingId:reading.id,lastSensorReport:sensorReport,ppmCorrecting,phase,message:phase==='ppm'?'Menambahkan nutrisi A + B.':'Menyesuaikan pH.'}});
     if(phase==='ppm') {

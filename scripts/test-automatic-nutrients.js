@@ -29,7 +29,7 @@ test('automatic control handles dosing, fresh feedback, HST, stop, restart, faul
   startPh:async(id,dto,user,automatic)=>{assert.equal(automatic,true);calls.push([dto.channel,dto]);await devices.update(id,{lastPhDose:{...dto,status:'completed',seconds:1,startedAt:new Date().toISOString(),finishedAt:new Date(Date.now()-61000).toISOString()}});},
   stop:async()=>{},stopPh:async()=>{},
  };
- const service=new AutomaticNutrientsService(devices,readings,nutrients);
+ const service=new AutomaticNutrientsService(devices,readings,nutrients,{circulationRunning:async()=>true});
  const latest=()=>devices.findOneByOrFail({id:d.id});
  const sample=async(tds,ph,age=0,source='http')=>readings.save({deviceId:d.id,tds,ph,source,createdAt:new Date(Date.now()-age)});
  try{
@@ -78,7 +78,7 @@ test('min-max midpoints drive repeated PPM and pH feedback, HST expiration and h
  const nutrients={plan:()=>({ready:true,issues:[],calibrationKey:'ab'}),phPlan:()=>({ready:true,seconds:1,issues:[],calibrationKey:'ph'}),stop:async()=>{},stopPh:async()=>{},
  start:async(id,dto)=>{calls.push('ppm');await devices.update(id,{lastMix:{requestId:dto.requestId,status:'completed',liters:1,aSeconds:1,bSeconds:1,startedAt:new Date().toISOString(),finishedAt:new Date(Date.now()-61000).toISOString()}});},
  startPh:async(id,dto)=>{calls.push(dto.channel);await devices.update(id,{lastPhDose:{...dto,status:'completed',seconds:1,startedAt:new Date().toISOString(),finishedAt:new Date(Date.now()-61000).toISOString()}});}};
- const service=new AutomaticNutrientsService(devices,readings,nutrients);
+ const service=new AutomaticNutrientsService(devices,readings,nutrients,{circulationRunning:async()=>true});
  const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
  const c={...config,ppmMin:800,ppmMax:1000,phMin:5.8,phMax:6.5,plantedOn:today,fromDay:0,toDay:65,maxCycles:10};
  const sample=async(tds,ph)=>readings.save({deviceId:d.id,tds,ph,source:'http',createdAt:new Date()});

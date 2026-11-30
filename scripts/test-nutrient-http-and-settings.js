@@ -57,7 +57,7 @@ test('real HTTP validation explains errors; sensor saves preserve pH and dosing 
     class TestModule {}
     Module({ controllers: [NutrientsController], providers: [
       { provide: DevicesService, useValue: devices }, { provide: NutrientsService, useValue: nutrients },
-      { provide: AutomaticNutrientsService, useValue: new AutomaticNutrientsService(repo,readings,nutrients) },
+      { provide: AutomaticNutrientsService, useValue: new AutomaticNutrientsService(repo,readings,nutrients,{circulationRunning:async()=>true}) },
       { provide: JwtService, useValue: { verifyAsync: async () => ({ sub: owner.id, role: 'user' }) } },
     ] })(TestModule);
     app = await NestFactory.create(TestModule, { logger: false, abortOnError: false });

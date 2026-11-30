@@ -140,7 +140,12 @@ export class HaRelayService implements OnModuleDestroy {
           throw new BadRequestException('Entity sudah digunakan oleh relay atau MCB panel lain');
         }
       }
-      await this.devices.update(deviceId, { haMcbEntity: entityId || null });
+      await this.devices.update(deviceId, { haMcbEntity: entityId || null,
+        ...(device.blowerAutomation?.enabled && device.haMcbEntity !== entityId ? {
+          blowerAutomation: {...device.blowerAutomation, enabled:false},
+          blowerAutomationState: {message:'Pemetaan Smart MCB berubah. Periksa blower lalu aktifkan otomatis kembali.'},
+        } : {}),
+      });
       return this.devices.findOneByOrFail({ id: deviceId });
     } finally { this.saving = false; }
   }
@@ -185,15 +190,22 @@ export class HaRelayService implements OnModuleDestroy {
     return this.devices.findOneByOrFail({ id });
   }
 
-  async executeMcb(deviceId: number, action: 'ON' | 'OFF') {
+  async executeMcb(deviceId: number, action: 'ON' | 'OFF', automatic = false) {
     if (this.saving || this.stopping || this.mcbBusy.has(deviceId)) throw new ConflictException('MCB sedang menerima perintah');
     this.mcbBusy.add(deviceId);
     try {
       const device = await this.devices.findOneBy({ id: deviceId });
       if (!device?.haMcbEntity) throw new BadRequestException('Smart MCB belum dipetakan');
+      if (automatic && !device.blowerAutomation?.enabled) throw new ConflictException('Mode otomatis blower sudah dinonaktifkan.');
+      if (!automatic && device.blowerAutomation?.enabled) await this.devices.update(deviceId, {
+        blowerAutomation:{...device.blowerAutomation,enabled:false},
+        blowerAutomationState:{message:'Mode manual dipilih melalui kontrol ON/OFF blower.'},
+      });
       if (action === 'ON' && !(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Integrasi Home Assistant sedang dimatikan');
       await this.set(device.haMcbEntity, action === 'ON');
-      return this.mcbStatus(device);
+      const result = await this.mcbStatus(device);
+      if (result.state !== action.toLowerCase()) throw new BadGatewayException('Status ON/OFF blower belum terkonfirmasi. Perbarui status.');
+      return result;
     } finally { this.mcbBusy.delete(deviceId); }
   }
 

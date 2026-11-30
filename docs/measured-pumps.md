@@ -33,3 +33,22 @@ sensor tidak terus menukar kedua pompa. Setiap dosis memakai jumlah yang diatur,
 kemudian menunggu jeda pencampuran dan pembacaan baru. Kenaikan PPM atau perubahan
 pH per ml tidak diasumsikan. Batas siklus, usia sensor, durasi pompa, dan jeda
 pencampuran tetap berlaku; saat batas siklus tercapai, otomatis dijeda.
+
+## Syarat sirkulasi untuk otomatis
+
+Pompa Sirkulasi harus dipetakan pada Smart Plug 2 (`accessories.plugs[1].entity`)
+dan status Home Assistant harus ON saat otomatis diaktifkan. Backend memeriksa
+lagi sebelum setiap dosis dan pada evaluasi otomatis setiap 10 detik, termasuk
+saat dosing, jeda pencampuran, dan ketika bacaan sensor belum berubah. Jika
+pemetaan kosong, pompa OFF/unavailable, atau permintaan status gagal, otomatis
+dijeda; pekerjaan dosis yang masih berjalan dihentikan. Pemeriksaan ini
+menggunakan status sakelar, bukan bukti aliran fisik dari sensor flow.
+
+Pompa tidak dinyalakan otomatis. Setelah sirkulasi kembali ON, pengguna perlu
+mengaktifkan otomatis kembali. Perubahan ini berlaku untuk koreksi otomatis;
+kontrol manual tetap menggunakan alurnya sendiri. Deteksi pompa yang dimatikan
+di luar aplikasi mengikuti interval evaluasi dan waktu respons Home Assistant,
+bukan interlock perangkat keras seketika.
+
+Tes: `node --test scripts/test-circulation-interlock.js
+scripts/test-automatic-nutrients.js scripts/test-nutrient-http-and-settings.js`.

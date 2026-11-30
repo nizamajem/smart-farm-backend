@@ -12,6 +12,13 @@ export class PanelAccessoriesService {
   private saving = false;
   constructor(@InjectRepository(Device) private devices: Repository<Device>, private settings: SettingsService) {}
 
+  async circulationRunning(device: Device): Promise<boolean> {
+    const entity = device.accessories?.plugs?.[1]?.entity;
+    if (!entity) return false;
+    const states = await this.request('/states');
+    return states.some(state => state.entity_id === entity && state.state === 'on');
+  }
+
   private async request(path: string, body?: object): Promise<HaState[]> {
     const base = (process.env.HA_BASE_URL || '').replace(/\/+$/, '');
     if (!base || !process.env.HA_TOKEN) throw new ServiceUnavailableException('Home Assistant belum dihubungkan.');

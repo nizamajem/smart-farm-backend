@@ -1,0 +1,89 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {DataSource}=require('typeorm');
+const {plainToInstance}=require('class-transformer');
+const {validate}=require('class-validator');
+const {databaseOptions}=require('../dist/database.config');
+const {Device}=require('../dist/devices/device.entity');
+const {User}=require('../dist/users/user.entity');
+const {SensorReading}=require('../dist/devices/sensor-reading.entity');
+const {RelayCommand}=require('../dist/devices/relay-command.entity');
+const {DevicesService}=require('../dist/devices/devices.service');
+const {AutomaticBlowerService,BlowerAutomationDto}=require('../dist/devices/automatic-blower.service');
+const {AutomaticBlowerController}=require('../dist/devices/automatic-blower.controller');
+const {HaRelayService}=require('../dist/home-assistant/ha-relay.service');
+
+test('blower follows fresh air temperature with hysteresis, manual override, faults and owner access',async()=>{
+ const oldFetch=global.fetch,oldBase=process.env.HA_BASE_URL,oldToken=process.env.HA_TOKEN;
+ process.env.HA_BASE_URL='http://ha.invalid';process.env.HA_TOKEN='test';
+ const db=new DataSource({...databaseOptions(),database:':memory:'});await db.initialize();await db.runMigrations();
+ const devices=db.getRepository(Device),readings=db.getRepository(SensorReading);
+ let temperature='30',second='25',state='off',age=0,unit='\u00b0C',fail=false,confirm=true;
+ const calls=[];
+ global.fetch=async(url,init={})=>{
+   if(fail)return new Response('{}',{status:503});
+   if(init.method==='POST'){
+     const path=new URL(url).pathname;
+     assert.equal(JSON.parse(init.body).entity_id,'switch.blower');
+     calls.push(path);
+     if(confirm)state=path.endsWith('turn_on')?'on':'off';
+     return Response.json([]);
+   }
+   const timestamp=new Date(Date.now()-age).toISOString();
+   return Response.json([
+     {entity_id:'switch.blower',state,attributes:{}},
+     {entity_id:'sensor.air',state:temperature,attributes:{unit_of_measurement:unit},last_reported:timestamp},
+     {entity_id:'sensor.air2',state:second,attributes:{unit_of_measurement:unit},last_reported:timestamp},
+   ]);
+ };
+ const owner=await db.getRepository(User).save({name:'Test',email:'blower@test.invalid',passwordHash:'unused',role:'user'});
+ const d=await devices.save({name:'GH',ownerId:owner.id,apiKey:'blower-test',relayLabels:[],haMcbEntity:'switch.blower',haEntities:{temperature:'sensor.air'}});
+ const relays=new HaRelayService(devices,{getBool:async()=>true});
+ const service=new AutomaticBlowerService(devices,readings,relays);
+ const access=new DevicesService(devices,readings,db.getRepository(RelayCommand),{},{},relays);
+ const controller=new AutomaticBlowerController(access,service);
+ const config={enabled:true,onTemperature:30,offTemperature:28};
+ const latest=()=>devices.findOneByOrFail({id:d.id});
+ try {
+   assert.equal((await controller.status({sub:owner.id,role:'user'},d.id)).config.enabled,false);
+   await assert.rejects(controller.save({sub:owner.id+1,role:'user'},d.id,config),/tidak ditemukan/);
+   assert.equal((await validate(plainToInstance(BlowerAutomationDto,config))).length,0);
+   assert.ok((await validate(plainToInstance(BlowerAutomationDto,{...config,onTemperature:NaN}))).length);
+   await assert.rejects(service.save(d.id,{...config,offTemperature:30}),/lebih rendah/);
+   await controller.save({sub:owner.id,role:'user'},d.id,config);
+   assert.equal(calls.length,0,'saving mode does not operate blower before evaluation');
+   await service.tick();assert.equal(calls.length,0,'at exactly 30 C remains off');
+   temperature='30.1';await service.tick();assert.equal(state,'on');assert.equal(calls.length,1);
+   await service.tick();assert.equal(calls.length,1,'already ON never receives duplicate ON');
+   temperature='29';await service.tick();assert.equal(state,'on','dead band holds ON');
+   temperature='28';await service.tick();assert.equal(state,'off');assert.equal(calls.length,2);
+   await service.tick();assert.equal(calls.length,2);
+   temperature='35';await service.tick();assert.equal(state,'on');
+   await relays.executeMcb(d.id,'OFF');assert.equal(state,'off');assert.equal((await latest()).blowerAutomation.enabled,false);
+   const manualCount=calls.length;await service.tick();assert.equal(calls.length,manualCount,'manual override is never undone');
+   await service.save(d.id,config);age=130000;await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,false,'stale underlying sensor pauses automatic');
+   assert.equal(state,'off');await assert.rejects(service.save(d.id,config),/2 menit/);
+   age=0;unit='F';await assert.rejects(service.save(d.id,config),/2 menit/);unit='\u00b0C';
+   temperature='unavailable';await assert.rejects(service.save(d.id,config),/2 menit/);temperature='35';
+   await service.save(d.id,config);confirm=false;await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,false,'unconfirmed ON pauses and never reports success');confirm=true;
+   await service.save(d.id,config);fail=true;await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,false);fail=false;
+   await service.save(d.id,{...config,enabled:false});assert.equal(state,'off','switching mode alone does not change relay');
+   await devices.update(d.id,{haEntities:{temperature:'sensor.air',temperature2:'sensor.air2'}});
+   temperature='35';second='25';await service.save(d.id,config);await service.tick();assert.equal(state,'off','averages valid air sensors');
+   temperature='37';await service.tick();assert.equal(state,'on');
+   // A fresh database insertion must not disguise an old HA physical report.
+   age=130000;await readings.save({deviceId:d.id,temperature:35,source:'ha'});await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,false);assert.equal(state,'on','sensor failure does not blindly turn ventilation OFF');
+   age=0;await devices.update(d.id,{haEntities:null});
+   await assert.rejects(service.save(d.id,config),/2 menit/);
+   await readings.save({deviceId:d.id,temperature:27,source:'http',createdAt:new Date()});
+   await service.save(d.id,config);await service.tick();assert.equal(state,'off','fresh direct sensor can drive the blower');
+ }finally{
+   service.onModuleDestroy();await db.destroy();global.fetch=oldFetch;
+   oldBase===undefined?delete process.env.HA_BASE_URL:process.env.HA_BASE_URL=oldBase;
+   oldToken===undefined?delete process.env.HA_TOKEN:process.env.HA_TOKEN=oldToken;
+ }
+});
