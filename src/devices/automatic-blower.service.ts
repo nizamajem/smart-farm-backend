@@ -1,15 +1,33 @@
 import { BadRequestException, ConflictException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { IsBoolean, IsNumber, Max, Min } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, IsIn, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { Device } from './device.entity';
 import { SensorReading } from './sensor-reading.entity';
 import { HaRelayService } from '../home-assistant/ha-relay.service';
+
+export class BlowerScheduleDto {
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) start: string;
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) end: string;
+  @IsIn(['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura']) timeZone: string;
+}
 
 export class BlowerAutomationDto {
   @IsBoolean() enabled: boolean;
   @IsNumber() @Min(1) @Max(60) onTemperature: number;
   @IsNumber() @Min(0) @Max(59) offTemperature: number;
+  @IsOptional() @ValidateNested() @Type(() => BlowerScheduleDto)
+  schedule?: BlowerScheduleDto | null;
+}
+
+// Start inclusive, end exclusive; a range crossing midnight continues the next day.
+export function isBlowerScheduleActive(schedule: BlowerScheduleDto, now = Date.now()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {timeZone: schedule.timeZone,
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).formatToParts(new Date(now));
+  const time = `${parts.find(p => p.type === 'hour')!.value}:${parts.find(p => p.type === 'minute')!.value}`;
+  return schedule.start < schedule.end ? time >= schedule.start && time < schedule.end :
+    time >= schedule.start || time < schedule.end;
 }
 
 @Injectable()
@@ -40,13 +58,21 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
     this.locks.add(id);
     try {
       const d = await this.devices.findOneByOrFail({id});
+      // Temperature-only clients keep the schedule set on the website.
+      const schedule = config.schedule === undefined ? d.blowerAutomation?.schedule : config.schedule;
+      if (schedule && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.start) ||
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.end) || schedule.start === schedule.end ||
+          !['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'].includes(schedule.timeZone))) {
+        throw new BadRequestException('Isi jam mulai dan selesai yang berbeda serta zona waktu WIB, WITA, atau WIT.');
+      }
       if (config.enabled) {
         if (!d.haMcbEntity) throw new BadRequestException('Hubungkan Smart MCB blower terlebih dahulu.');
         const states = await this.states();
         this.switchState(d, states);
         await this.temperature(d, states);
       }
-      await this.devices.update(id, {blowerAutomation: {...config}, blowerAutomationState: {
+      await this.devices.update(id, {blowerAutomation: {enabled: config.enabled,
+        onTemperature: config.onTemperature, offTemperature: config.offTemperature, schedule}, blowerAutomationState: {
         message: config.enabled ? 'Otomatis aktif. Menunggu pemeriksaan suhu berikutnya.' : 'Mode manual. Anda mengatur ON/OFF blower.',
       }});
       return this.status(await this.devices.findOneByOrFail({id}));
@@ -93,16 +119,20 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
       try {
         const states = await this.states();
         const current = this.switchState(d, states);
-        const temperature = await this.temperature(d, states);
         const c = d.blowerAutomation;
-        const action = temperature > c.onTemperature && current === 'off' ? 'ON' :
-          temperature <= c.offTemperature && current === 'on' ? 'OFF' : undefined;
+        const inSchedule = !c.schedule || isBlowerScheduleActive(c.schedule);
+        // Outside the window, OFF must not depend on a fresh temperature report.
+        const temperature = inSchedule ? await this.temperature(d, states) : undefined;
+        const action = !inSchedule ? (current === 'on' ? 'OFF' : undefined) :
+          temperature! > c.onTemperature && current === 'off' ? 'ON' :
+          temperature! <= c.offTemperature && current === 'on' ? 'OFF' : undefined;
         if (this.stopping) continue;
         let confirmed: string = current;
         if (action) confirmed = (await this.relays.executeMcb(d.id, action, true)).state;
         if (!(await this.devices.findOneByOrFail({id:d.id})).blowerAutomation?.enabled) continue;
         await this.devices.update(d.id, {blowerAutomationState: {temperature, checkedAt:new Date().toISOString(),state:confirmed,
-          message: confirmed === 'on' ? 'Blower menyala untuk membantu menurunkan suhu.' : 'Blower mati. Suhu belum melewati batas menyala.'}});
+          message: !inSchedule ? 'Blower mati. Di luar rentang jam otomatis.' :
+            confirmed === 'on' ? 'Blower menyala untuk membantu menurunkan suhu.' : 'Blower mati. Suhu belum melewati batas menyala.'}});
       } catch (error) {
         const latest = await this.devices.findOneByOrFail({id:d.id});
         if (latest.blowerAutomation?.enabled) await this.devices.update(d.id, {

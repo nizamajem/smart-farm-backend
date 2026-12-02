@@ -9,9 +9,25 @@ const {User}=require('../dist/users/user.entity');
 const {SensorReading}=require('../dist/devices/sensor-reading.entity');
 const {RelayCommand}=require('../dist/devices/relay-command.entity');
 const {DevicesService}=require('../dist/devices/devices.service');
-const {AutomaticBlowerService,BlowerAutomationDto}=require('../dist/devices/automatic-blower.service');
+const {AutomaticBlowerService,BlowerAutomationDto,isBlowerScheduleActive}=require('../dist/devices/automatic-blower.service');
 const {AutomaticBlowerController}=require('../dist/devices/automatic-blower.controller');
 const {HaRelayService}=require('../dist/home-assistant/ha-relay.service');
+
+test('daily window uses the chosen timezone, exact boundaries and overnight ranges',()=>{
+ const schedule={start:'10:00',end:'14:00',timeZone:'Asia/Makassar'};
+ const active=(time,s=schedule)=>isBlowerScheduleActive(s,Date.parse(`2026-12-02T${time}Z`));
+ assert.equal(active('01:59:59'),false);
+ assert.equal(active('02:00:00'),true);
+ assert.equal(active('05:59:59'),true);
+ assert.equal(active('06:00:00'),false);
+ assert.equal(active('02:00:00',{...schedule,timeZone:'Asia/Jakarta'}),false);
+ assert.equal(active('02:00:00',{...schedule,timeZone:'Asia/Jayapura'}),true);
+ const overnight={...schedule,start:'22:00',end:'02:00'};
+ assert.equal(active('14:00:00',overnight),true);
+ assert.equal(active('17:59:59',overnight),true);
+ assert.equal(active('18:00:00',overnight),false);
+ assert.equal(active('13:59:59',overnight),false);
+});
 
 test('blower follows fresh air temperature with hysteresis, manual override, faults and owner access',async()=>{
  const oldFetch=global.fetch,oldBase=process.env.HA_BASE_URL,oldToken=process.env.HA_TOKEN;
@@ -81,6 +97,44 @@ test('blower follows fresh air temperature with hysteresis, manual override, fau
    await assert.rejects(service.save(d.id,config),/2 menit/);
    await readings.save({deviceId:d.id,temperature:27,source:'http',createdAt:new Date()});
    await service.save(d.id,config);await service.tick();assert.equal(state,'off','fresh direct sensor can drive the blower');
+
+   await devices.update(d.id,{haEntities:{temperature:'sensor.air'}});
+   const schedule={start:'10:00',end:'14:00',timeZone:'Asia/Makassar'};
+   for (const invalid of [{...schedule,start:'24:00'},{...schedule,end:'10:00'},
+     {...schedule,timeZone:'invalid'},{...schedule,start:'9:00'}]) {
+     await assert.rejects(service.save(d.id,{...config,schedule:invalid}),/jam mulai/);
+   }
+   assert.ok((await validate(plainToInstance(BlowerAutomationDto,{...config,schedule:{...schedule,start:'99:00'}}))).length);
+   assert.equal((await validate(plainToInstance(BlowerAutomationDto,{...config,schedule}))).length,0);
+   const oldNow=Date.now;
+   try {
+     Date.now=()=>Date.parse('2026-12-02T02:00:00Z');
+     temperature='35';
+     await service.save(d.id,{...config,schedule});
+     await service.tick();assert.equal(state,'on','hot temperature at start of window switches ON');
+     temperature='29';await service.tick();assert.equal(state,'on','hysteresis holds within schedule');
+     temperature='28';await service.tick();assert.equal(state,'off','low temperature turns OFF within window');
+     temperature='35';await service.tick();assert.equal(state,'on');
+     await service.save(d.id,{...config,onTemperature:31});
+     assert.deepEqual((await latest()).blowerAutomation.schedule,schedule,'temperature-only mobile saves preserve website schedule');
+     Date.now=()=>Date.parse('2026-12-02T06:00:00Z');
+     age=130000;await service.tick();
+     assert.equal(state,'off','window end switches OFF even when temperature is stale');
+     assert.equal((await latest()).blowerAutomation.enabled,true,'waiting outside schedule does not disable automation');
+     assert.match((await latest()).blowerAutomationState.message,/Di luar/);
+     const outsideCalls=calls.length;
+     await service.tick();assert.equal(calls.length,outsideCalls,'outside window does not send duplicate OFF');
+     age=0;temperature='40';await service.tick();assert.equal(state,'off','high temperature cannot start blower outside schedule');
+     // Simulate reloading the service with the persisted configuration next day.
+     Date.now=()=>Date.parse('2026-12-03T02:00:00Z');
+     const restarted=new AutomaticBlowerService(devices,readings,relays);
+     await restarted.tick();assert.equal(state,'on','saved schedule resumes next day after restart');
+     restarted.onModuleDestroy();
+     await service.save(d.id,{...config,schedule:null});
+     assert.equal((await latest()).blowerAutomation.schedule,null,'website can remove schedule explicitly');
+     await relays.executeMcb(d.id,'OFF');
+     await service.tick();assert.equal(state,'off','manual override still wins with schedule');
+   } finally {Date.now=oldNow;}
  }finally{
    service.onModuleDestroy();await db.destroy();global.fetch=oldFetch;
    oldBase===undefined?delete process.env.HA_BASE_URL:process.env.HA_BASE_URL=oldBase;

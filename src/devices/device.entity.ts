@@ -59,7 +59,8 @@ export class Device {
   automaticState: import('./automatic-nutrients').AutomaticState | null;
 
   @Column('simple-json', { nullable: true })
-  blowerAutomation: { enabled: boolean; onTemperature: number; offTemperature: number } | null;
+  blowerAutomation: { enabled: boolean; onTemperature: number; offTemperature: number;
+    schedule?: { start: string; end: string; timeZone: string } | null } | null;
 
   @Column('simple-json', { nullable: true })
   blowerAutomationState: { message: string; temperature?: number; checkedAt?: string; state?: string } | null;
