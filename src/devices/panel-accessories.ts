@@ -10,6 +10,12 @@ export class AccessoryMapping {
   @IsOptional() @Matches(/^sensor\.[a-z0-9_]+$|^$/) temperature?: string;
 }
 
+export class SoilMapping {
+  @IsString() @MaxLength(80) name: string;
+  @IsOptional() @Matches(/^sensor\.[a-z0-9_]+$|^$/) moisture?: string;
+  @IsOptional() @Matches(/^sensor\.[a-z0-9_]+$|^$/) temperature?: string;
+}
+
 export class TankMapping {
   @IsIn(['main', 'a', 'b']) key: 'main' | 'a' | 'b';
   @IsString() @Matches(/^sensor\.[a-z0-9_]+$|^$/) entity: string;
@@ -25,8 +31,8 @@ export class PanelAccessories {
   plugs: AccessoryMapping[];
   @IsDefined() @ValidateNested() @Type(() => AccessoryMapping) level: AccessoryMapping;
   @IsDefined() @ValidateNested() @Type(() => AccessoryMapping) valve: AccessoryMapping;
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @ValidateNested({ each: true }) @Type(() => AccessoryMapping)
-  soils: AccessoryMapping[];
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(32) @ValidateNested({ each: true }) @Type(() => SoilMapping)
+  soils: SoilMapping[];
 }
 
 export class AccessoryCommand {

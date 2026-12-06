@@ -19,10 +19,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     catch { return false; }
   }
   async onModuleInit() {
-    // Restart requires an explicit re-enable, after existing dosing jobs recover.
-    for (const d of await this.devices.find()) if (d.automaticNutrients?.enabled) {
-      await this.pause(d, 'Server dimulai ulang. Periksa alat lalu aktifkan otomatis kembali.');
-    }
+    // Persist the farmer's mode; interrupted doses are reviewed by evaluate before any retry.
     this.timer = setInterval(() => { void this.tick().catch(() => {}); }, 10000);
   }
   onModuleDestroy() { this.stopping = true; clearInterval(this.timer); }
@@ -47,52 +44,61 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
         targetPpm:(range.ppmMin+range.ppmMax)/2,targetPh:(range.phMin+range.phMax)/2,
         ppmTolerance:(range.ppmMax-range.ppmMin)/2,phTolerance:(range.phMax-range.phMin)/2};
       const stages: [] = [];
-      // Persist disabled first, so stop cannot be followed by another automatic dose.
-      await this.devices.update(id,{automaticNutrients:{...config,enabled:false,stages}});
+      // The evaluation lock prevents another dose while settings and current jobs change.
       if(d.automaticNutrients?.enabled || d.automaticState?.phase) {
-        await this.nutrients.stop(id); await this.nutrients.stopPh(id);
+        await this.nutrients.stop(id,true); await this.nutrients.stopPh(id,true);
       }
       await this.devices.update(id,{automaticNutrients:{...config,stages},automaticState:{cycles:0,message:config.enabled?'Menunggu pembacaan sensor terbaru.':'Otomatis nonaktif.'},nutrientSettingsHistory:[{savedAt:new Date().toISOString(),config:{...config,stages},recipe:d.nutrientRecipe},...(d.nutrientSettingsHistory||[])].slice(0,50)});
       return this.status(await this.devices.findOneByOrFail({id}));
     } finally {this.locks.delete(id);}
   }
-  private async pause(d:Device,message:string) {
-    await this.devices.update(d.id,{automaticNutrients:{...d.automaticNutrients!,enabled:false},automaticState:{...d.automaticState,cycles:d.automaticState?.cycles||0,message}});
-    if(d.lastMix?.status==='running')await this.nutrients.stop(d.id);
-    if(d.lastPhDose?.status==='running')await this.nutrients.stopPh(d.id);
+  private async pause(d:Device,message:string,requiresReview=false) {
+    const latest=await this.devices.findOneByOrFail({id:d.id});
+    if (!latest.automaticNutrients?.enabled) return;
+    const running=latest.lastMix?.status==='running' || latest.lastPhDose?.status==='running';
+    const review=requiresReview || running;
+    if (latest.growingMedium==='soil') {
+      await this.devices.update(d.id,{automaticNutrients:{...latest.automaticNutrients,enabled:false}});
+    }
+    await this.devices.update(d.id,{automaticState:{...latest.automaticState,
+      ...(review?{phase:undefined}:{}),cycles:latest.automaticState?.cycles||0,
+      paused:true,requiresReview:review,message:review?`${message} Periksa alat lalu tekan Lanjutkan Otomatis.`:message}});
+    if(latest.lastMix?.status==='running')await this.nutrients.stop(d.id,true);
+    if(latest.lastPhDose?.status==='running')await this.nutrients.stopPh(d.id,true);
   }
   async tick() {
     if(this.stopping)return;
     for(const d of await this.devices.find()) {
       if(!d.automaticNutrients?.enabled || this.locks.has(d.id))continue;
       this.locks.add(d.id);
-      try {await this.evaluate(d);} catch {await this.pause(d,'Otomatis dijeda karena pembacaan atau perintah gagal. Periksa alat sebelum mengaktifkan kembali.');}
+      try {await this.evaluate(d);} catch {const latest=await this.devices.findOneByOrFail({id:d.id});await this.pause(latest,'Otomatis aktif, menunggu pembacaan atau sambungan alat.',!!latest.automaticState?.phase);}
       finally {this.locks.delete(d.id);}
     }
   }
   private async evaluate(d:Device) {
     if (d.growingMedium === 'soil') {await this.pause(d,'Media tanah. Pencampuran nutrisi nonaktif.');return;}
     const c=d.automaticNutrients!;
-    const state=d.automaticState || {cycles:0,message:''};
+    if (d.automaticState?.requiresReview) return;
+    const state={...(d.automaticState || {cycles:0,message:''}),paused:false,requiresReview:false};
     const targets=this.status(d).targets;
     if(!targets)return;
     // Check even during dosing/settling and before cached-reading early returns.
     if (!await this.circulationReady(d)) {
-      await this.pause(d,'Pompa Sirkulasi mati atau statusnya belum terkonfirmasi ON. Dosis dihentikan dan otomatis dijeda. Nyalakan sirkulasi lalu aktifkan otomatis kembali.');
+      await this.pause(d,'Otomatis aktif, menunggu Pompa Sirkulasi menyala dan terkonfirmasi ON.');
       return;
     }
     if(d.lastMix?.status==='running' || d.lastPhDose?.status==='running')return;
     let waitUntil=state.waitUntil;
     if(state.phase) {
       const job=state.phase==='ppm'?d.lastMix:d.lastPhDose;
-      if(!job || job.status!=='completed') {await this.pause(d,'Dosis dihentikan atau gagal. Otomatis dijeda.');return;}
+      if(!job || job.status!=='completed') {await this.pause(d,'Dosis dihentikan atau gagal.',true);return;}
       waitUntil=new Date(Date.parse(job.finishedAt!)+c.settleSeconds*1000).toISOString();
       await this.devices.update(d.id,{automaticState:{...state,phase:undefined,waitUntil,message:'Menunggu pencampuran dan pembacaan baru.'}});
     }
     if(waitUntil && Date.now()<Date.parse(waitUntil))return;
     const reading=await this.readings.findOne({where:{deviceId:d.id},order:{id:'DESC'}});
     if(!reading || reading.source!=='ha' && (Date.now()-reading.createdAt.getTime()>120000 || reading.createdAt.getTime()>Date.now()+5000)) {
-      await this.pause(d,'Sensor belum tersedia atau bacaan lebih dari 2 menit. Otomatis dijeda.');return;
+      await this.pause(d,'Otomatis aktif, menunggu bacaan sensor terbaru.');return;
     }
     if(reading.source!=='ha' && (reading.id===state.lastReadingId || waitUntil && reading.createdAt.getTime()<=Date.parse(waitUntil)))return;
     let sensorReport: string | undefined;
@@ -109,7 +115,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
         const timestamp = Date.parse(sample?.last_reported || sample?.last_updated || '');
         const value = sample?.state.trim() ? Number(sample.state) : NaN;
         if (!Number.isFinite(timestamp) || Date.now()-timestamp>120000 || timestamp>Date.now()+5000 || !Number.isFinite(value)) {
-          await this.pause(d,'Sensor PPM/pH belum melaporkan bacaan terbaru. Otomatis dijeda.');return;
+          await this.pause(d,'Otomatis aktif, menunggu laporan sensor PPM/pH terbaru.');return;
         }
         if(waitUntil && timestamp<=Date.parse(waitUntil))return;
         reading[metric]=value;
@@ -120,7 +126,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     }
 
     if(c.ppmEnabled && (reading.tds==null || !Number.isFinite(reading.tds) || reading.tds<0) || c.phEnabled && (reading.ph==null || !Number.isFinite(reading.ph) || reading.ph<=0 || reading.ph>=14)) {
-      await this.pause(d,'Nilai sensor PPM/pH tidak valid. Otomatis dijeda.');return;
+      await this.pause(d,'Otomatis aktif, menunggu nilai sensor PPM/pH yang valid.');return;
     }
     let phase:'ppm'|'ph'|undefined;
     const ppmMid=(targets.ppmMin+targets.ppmMax)/2;
@@ -135,10 +141,10 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     if(!phase) {
       await this.devices.update(d.id,{automaticState:{cycles:0,lastReadingId:reading.id,lastSensorReport:sensorReport,message:c.ppmEnabled && reading.tds!>targets.ppmMax?'PPM di atas target. Penambahan nutrisi berhenti; periksa pengenceran air.':'Target stabil. Memantau sensor.'}});return;
     }
-    if(state.cycles>=c.maxCycles) {await this.pause(d,'Batas siklus tercapai. Periksa sensor dan larutan sebelum mengaktifkan kembali.');return;}
+    if(state.cycles>=c.maxCycles) {await this.pause(d,'Batas siklus tercapai. Periksa sensor dan larutan.',true);return;}
     if(this.stopping || !(await this.devices.findOneByOrFail({id:d.id})).automaticNutrients?.enabled)return;
     if (!await this.circulationReady(await this.devices.findOneByOrFail({id:d.id}))) {
-      await this.pause(d,'Pompa Sirkulasi belum terkonfirmasi ON. Otomatis dijeda sebelum menambahkan larutan.');
+      await this.pause(d,'Otomatis aktif, menunggu konfirmasi Pompa Sirkulasi sebelum menambahkan larutan.');
       return;
     }
     // Reserve durable cycle before dispatch; a restart never repeats the dose.

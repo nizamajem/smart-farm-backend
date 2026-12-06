@@ -1,10 +1,24 @@
 # Campur Nutrisi sederhana
 
-Halaman aplikasi menampilkan bacaan air, min?maks TDS dalam ppm, min?maks pH,
+Halaman aplikasi menampilkan bacaan air, min-maks TDS dalam ppm, min-maks pH,
 toggle Mode Otomatis, dan Simpan Pengaturan. HST, jenis tanaman, riwayat
 pengaturan, dan pengaturan lanjutan tidak muncul pada alur ini. Batas target
 bisa diedit dan disimpan saat otomatis masih aktif. Toggle langsung menyimpan
 mode tanpa dialog tambahan.
+
+Pada halaman yang sama, bagian **Proses Pencampuran** menampilkan status relay
+Pompa A, Pompa B, pH Up, dan pH Down. Status dibaca dari perangkat setiap
+2 detik; koneksi gagal mengosongkan status menjadi belum terkonfirmasi.
+Tidak ada persentase proses atau volume hasil yang diasumsikan.
+
+Dalam mode manual, **Mulai Campur Manual** menggunakan sakelar A+B bersama
+tanpa resep atau kalibrasi. Pompa tetap ON sampai **Hentikan Pencampuran**
+ditekan. Menyimpan target saja tidak menjalankan pompa. Hentikan mencoba
+mematikan kedua kelompok (A/B dan pH) dan menonaktifkan otomatis, termasuk
+saat status perangkat belum tersedia. Kegagalan konfirmasi OFF ditampilkan
+sebagai kesalahan, bukan keberhasilan. Untuk mengaktifkan otomatis setelah
+manual, hentikan pompa manual terlebih dahulu. Fitur ini tidak ditampilkan
+pada greenhouse media tanah.
 
 Otomatis tidak membutuhkan resep atau kalibrasi. Setiap koreksi menjalankan
 A dan B bersama selama 1 detik, atau satu pompa pH selama 1 detik. Backend
@@ -16,7 +30,8 @@ Kalibrasi dan resep manual lama tetap kompatibel dengan endpoint dosis manual.
 Pengaturan dapat disimpan tanpa menunggu alat tersedia. Saat menjalankan dosis,
 pemetaan relay, konfirmasi relay, sirkulasi ON, sensor valid/baru, pencegahan
 dosis ganda, serta batas siklus tetap diperiksa. Default aplikasi memakai
-maksimum 100 siklus. Restart backend menghentikan otomatis seperti sebelumnya.
+maksimum 100 siklus. Pilihan otomatis tetap tersimpan saat koneksi terganggu
+atau backend dimulai ulang. Dosis yang terputus tidak diulang tanpa pemeriksaan.
 
 # Kalibrasi manual terdahulu, 30 November 2026
 
@@ -64,8 +79,10 @@ pemetaan kosong, pompa OFF/unavailable, atau permintaan status gagal, otomatis
 dijeda; pekerjaan dosis yang masih berjalan dihentikan. Pemeriksaan ini
 menggunakan status sakelar, bukan bukti aliran fisik dari sensor flow.
 
-Pompa tidak dinyalakan otomatis. Setelah sirkulasi kembali ON, pengguna perlu
-mengaktifkan otomatis kembali. Perubahan ini berlaku untuk koreksi otomatis;
+Pompa sirkulasi tidak dinyalakan otomatis. Jika belum ada dosis yang terputus,
+kontrol melanjutkan setelah sirkulasi ON dan tersedia bacaan baru. Jika dosis
+terputus atau batas siklus tercapai, toggle tetap aktif tetapi proses berhenti
+dengan alasan dan tombol Lanjutkan Otomatis. Perubahan ini berlaku untuk koreksi otomatis;
 kontrol manual tetap menggunakan alurnya sendiri. Deteksi pompa yang dimatikan
 di luar aplikasi mengikuti interval evaluasi dan waktu respons Home Assistant,
 bukan interlock perangkat keras seketika.

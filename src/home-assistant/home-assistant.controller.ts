@@ -72,7 +72,7 @@ export class HomeAssistantController {
   async syncOwnedDevice(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) {
     const device = await this.devices.getOwned(user, id);
     const result = await this.ha.syncDevice(device);
-    return { synced: result.inserted > 0, device: await this.devices.findOneFor(user, id) };
+    return { synced: result.inserted > 0 || result.connected > 0, device: await this.devices.findOneFor(user, id) };
   }
 
   @Put('devices/:id/relays')

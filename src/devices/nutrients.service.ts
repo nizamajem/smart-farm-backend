@@ -92,8 +92,8 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
     const d = await this.devices.findOneByOrFail({id});
     if(d.automaticNutrients?.enabled) await this.devices.update(id,{automaticNutrients:{...d.automaticNutrients,enabled:false}});
   }
-  async stopPh(id: number) {
-    await this.disableAutomatic(id);
+  async stopPh(id: number, preserveAutomatic = false) {
+    if (!preserveAutomatic) await this.disableAutomatic(id);
     const device = await this.devices.findOneByOrFail({ id });
     await this.relays.cancelMix(device, 'ph');
     if (this.phJobs.has(id)) await this.phJobs.get(id);
@@ -212,12 +212,12 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
       await this.devices.update(device.id, { lastMix: { ...mix, status, ...(error ? { error } : {}), finishedAt: new Date().toISOString() } });
     }
   }
-  async stop(id: number) {
-    await this.disableAutomatic(id);
+  async stop(id: number, preserveAutomatic = false) {
+    if (!preserveAutomatic) await this.disableAutomatic(id);
     const device = await this.devices.findOneByOrFail({ id });
-    await this.relays.cancelMix(device);
+    await this.relays.cancelMix(device, 'mix');
     if (this.jobs.has(id)) await this.jobs.get(id);
     return this.status(await this.devices.findOneByOrFail({ id }));
   }
-  async onModuleDestroy() { await Promise.allSettled([...this.jobs.keys()].map(id => this.stop(id)).concat([...this.phJobs.keys()].map(id => this.stopPh(id)))); }
+  async onModuleDestroy() { await Promise.allSettled([...this.jobs.keys()].map(id => this.stop(id,true)).concat([...this.phJobs.keys()].map(id => this.stopPh(id,true)))); }
 }

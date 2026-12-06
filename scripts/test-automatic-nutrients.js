@@ -36,13 +36,13 @@ test('automatic control handles dosing, fresh feedback, HST, stop, restart, faul
   await service.save(d.id,config);await sample(700,6);await service.tick();assert.equal(calls.length,1);assert.equal(calls[0][0],'ppm');
   await service.tick();assert.equal(calls.length,1,'cached reading cannot dose twice');
   await sample(700,6);await service.tick();assert.equal(calls.length,2);
-  await sample(700,6);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false,'cycle limit disables');
+  await sample(700,6);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,true,'cycle limit retains farmer mode');assert.equal((await latest()).automaticState.requiresReview,true);const limitCount=calls.length;await service.tick();assert.equal(calls.length,limitCount);
   await service.save(d.id,config);await sample(800,5.5);await service.tick();assert.equal(calls.at(-1)[0],'phUp');
   await service.save(d.id,config);await sample(800,6.5);await service.tick();assert.equal(calls.at(-1)[0],'phDown');
   await service.save(d.id,config);await sample(810,6.01);const before=calls.length;await service.tick();assert.equal(calls.length,before);assert.match((await latest()).automaticState.message,/stabil/);
   await sample(900,6);await service.tick();assert.equal(calls.length,before);assert.match((await latest()).automaticState.message,/pengenceran/);
-  await service.save(d.id,config);await sample(700,6,130000);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false,'stale reading pauses');
-  await service.save(d.id,config);await sample(700,null);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false);
+  await service.save(d.id,config);await sample(700,6,130000);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,true,'stale reading retains mode');assert.equal((await latest()).automaticState.paused,true);assert.equal((await latest()).automaticState.requiresReview,false);
+  await service.save(d.id,config);await sample(700,null);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,true);assert.equal((await latest()).automaticState.paused,true);
   const plantedOn=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
   await service.save(d.id,{...config,plantedOn,fromDay:65,toDay:1,stages:[{fromDay:1,toDay:7,targetPpm:600,targetPh:6}]});
   await sample(700,6);await service.tick();assert.equal(calls.length,before+1,'legacy HST stages do not override base targets');
@@ -61,11 +61,11 @@ test('automatic control handles dosing, fresh feedback, HST, stop, restart, faul
     await service.tick();assert.equal(calls.length,count+1,'fresh physical HA report works even if cached DB row is old');
     await service.tick();assert.equal(calls.length,count+1,'identical physical report never repeats dose');
     reported=new Date(Date.now()-130000).toISOString();
-    await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false,'stale physical HA report pauses');
+    await service.tick();assert.equal((await latest()).automaticNutrients.enabled,true,'stale physical report waits without changing mode');assert.equal((await latest()).automaticState.paused,true);
   } finally {global.fetch=oldFetch;oldBase===undefined?delete process.env.HA_BASE_URL:process.env.HA_BASE_URL=oldBase;oldToken===undefined?delete process.env.HA_TOKEN:process.env.HA_TOKEN=oldToken;}
   await sample(500,6);
-  await service.save(d.id,config);nutrients.start=async()=>{throw new Error('failed');};await sample(500,6);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false);
-  await service.save(d.id,config);await service.onModuleInit();assert.equal((await latest()).automaticNutrients.enabled,false,'restart requires explicit re-enable');service.onModuleDestroy();
+  await service.save(d.id,config);nutrients.start=async()=>{throw new Error('failed');};await sample(500,6);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,true);assert.equal((await latest()).automaticState.requiresReview,true);
+  await service.save(d.id,config);await service.onModuleInit();assert.equal((await latest()).automaticNutrients.enabled,true,'restart preserves farmer mode');service.onModuleDestroy();
  } finally {service.onModuleDestroy();await db.destroy();}
 });
 
@@ -145,7 +145,34 @@ test('real automatic dosing runs timed A/B and pH pulses without recipe or calib
    const ph=await finished('lastPhDose');
    assert.deepEqual(dispatched.at(-1),{relay:3,durationMs:1000});assert.equal(ph.ml,undefined);
    assert.equal((await devices.findOneByOrFail({id:d.id})).dosingPumps,null,'no invented calibration is persisted');
+   await nutrients.stop(d.id,true);await nutrients.stopPh(d.id,true);
+   assert.equal((await devices.findOneByOrFail({id:d.id})).automaticNutrients.enabled,true,'internal pauses retain the farmer preference');
    await service.save(d.id,{...config,enabled:false});
    const count=dispatched.length;await sample(500,5);await service.tick();assert.equal(dispatched.length,count);
  } finally {service.onModuleDestroy();await nutrients.onModuleDestroy();await db.destroy();}
+});
+
+test('transient sensor and circulation waits recover without toggling automatic off',async()=>{
+ const db=new DataSource({...databaseOptions(),database:':memory:'});await db.initialize();await db.runMigrations();
+ const devices=db.getRepository(Device),readings=db.getRepository(SensorReading);
+ const owner=await db.getRepository(User).save({name:'Test',email:'auto-recover@test.invalid',passwordHash:'unused',role:'user'});
+ const d=await devices.save({name:'GH',ownerId:owner.id,apiKey:'recover',relayLabels:[]});
+ let circulation=false,doses=0;
+ const nutrients={stop:async()=>{},stopPh:async()=>{},start:async(id,dto)=>{
+   doses++;await devices.update(id,{lastMix:{requestId:dto.requestId,status:'completed',liters:0,aSeconds:1,bSeconds:1,startedAt:new Date().toISOString(),finishedAt:new Date(Date.now()-61000).toISOString()}});
+ }};
+ const service=new AutomaticNutrientsService(devices,readings,nutrients,{circulationRunning:async()=>circulation});
+ const latest=()=>devices.findOneByOrFail({id:d.id});
+ const sample=(age=0)=>readings.save({deviceId:d.id,tds:700,ph:6,source:'http',createdAt:new Date(Date.now()-age)});
+ try {
+   await service.save(d.id,config);await sample();await service.tick();
+   assert.equal((await latest()).automaticNutrients.enabled,true);assert.equal((await latest()).automaticState.paused,true);assert.equal(doses,0);
+   circulation=true;await sample(130000);await service.tick();
+   assert.equal((await latest()).automaticState.requiresReview,false);assert.equal(doses,0);
+   await sample();await service.tick();assert.equal(doses,1);assert.equal((await latest()).automaticNutrients.enabled,true);
+   circulation=false;await service.tick();assert.equal((await latest()).automaticState.paused,true);
+   circulation=true;await sample();await service.tick();assert.equal(doses,2,'safe fresh feedback resumes without saving again');
+   await sample();await service.tick();assert.equal((await latest()).automaticState.requiresReview,true);assert.equal((await latest()).automaticNutrients.enabled,true);
+   await sample();await service.tick();assert.equal(doses,2,'review gate prevents automatic repeat after cycle limit');
+ }finally{service.onModuleDestroy();await db.destroy();}
 });

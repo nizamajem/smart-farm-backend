@@ -70,7 +70,21 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
   lastSyncAt: Date | null = null;
   lastSyncResult: { devices: number; inserted: number; skipped: { deviceId: number; reason: string }[] } | null = null;
   lastSyncError: string | null = null;
-  readonly intervalSec = Number(process.env.HA_SYNC_INTERVAL_SEC ?? 300);
+  readonly intervalSec = (() => {
+    const configured = Number(process.env.HA_SYNC_INTERVAL_SEC ?? 30);
+    return Number.isFinite(configured) && configured > 0 ? Math.min(configured, 60) : 0;
+  })();
+
+  private mappedIds(d: Device): string[] {
+    return [...new Set([
+      ...Object.values(d.haEntities || {}), ...Object.values(d.haRelays || {}), d.haMcbEntity,
+      ...Object.values(d.haMcbSensors || {}), ...(d.accessories?.plugs || []).map(p=>p.entity),
+      d.accessories?.valve?.entity, d.accessories?.curtain?.entity,
+      d.accessories?.level?.status, d.accessories?.level?.depth,
+      ...(d.accessories?.soils || []).flatMap(s=>[s.moisture,s.temperature]),
+      ...(d.accessories?.tanks || []).map(t=>t.entity),
+    ].filter((id):id is string=>!!id))];
+  }
 
   constructor(
     @InjectRepository(Device) private readonly devices: Repository<Device>,
@@ -90,10 +104,13 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
     const seconds = this.intervalSec;
     if (!this.configured || !(seconds > 0)) return;
     // Timer selalu jalan bila HA dikonfigurasi; saklar "ha.enabled" (halaman Integrasi) menentukan sync dilakukan atau tidak
-    this.timer = setInterval(async () => {
-      if (!(await this.settings.getBool('ha.enabled'))) return;
-      this.sync().catch((e) => this.log.warn(`Sync dilewati: ${(e as Error).message}`));
-    }, seconds * 1000);
+    const run = async () => {
+      try {
+        if (await this.settings.getBool('ha.enabled')) await this.sync();
+      } catch (e) {this.log.warn(`Sync dilewati: ${(e as Error).message}`);}
+    };
+    this.timer = setInterval(() => {void run();}, seconds * 1000);
+    void run();
     this.log.log(`Sync tiap ${seconds} detik dari ${this.baseUrl}`);
   }
 
@@ -185,30 +202,38 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private readonly deviceSyncs = new Map<number, Promise<{ devices: number; inserted: number; skipped: { deviceId: number; reason: string }[] }>>();
+  private readonly deviceSyncs = new Map<number, Promise<{ devices: number; inserted: number; connected: number; skipped: { deviceId: number; reason: string }[] }>>();
   async syncDevice(device: Device) {
     const pending = this.deviceSyncs.get(device.id);
     if (pending) return pending;
     if (!(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Sinkronisasi panel sedang dinonaktifkan. Hubungi pengelola kebun.');
-    if ((!device.haEntities || !Object.keys(device.haEntities).length) && !Object.values(device.haMcbSensors || {}).some(Boolean)) throw new ServiceUnavailableException('Sensor panel belum dihubungkan. Hubungi pengelola kebun.');
+    if (!this.mappedIds(device).length) throw new ServiceUnavailableException('Sensor panel belum dihubungkan. Hubungi pengelola kebun.');
     const task = this.runSync([device]);
     this.deviceSyncs.set(device.id, task);
     try { return await task; } finally { if (this.deviceSyncs.get(device.id) === task) this.deviceSyncs.delete(device.id); }
   }
 
   private async runSync(selected?: Device[]) {
-    const devices = (selected ?? await this.devices.find()).filter((d) => (d.haEntities && Object.keys(d.haEntities).length) || Object.values(d.haMcbSensors || {}).some(Boolean));
+    const devices = (selected ?? await this.devices.find()).filter((d) => this.mappedIds(d).length);
     if (!devices.length) {
       halog('debug', 'Sync: belum ada perangkat yang dipetakan ke entity HA');
-      return { devices: 0, inserted: 0, skipped: [] as { deviceId: number; reason: string }[] };
+      return { devices: 0, inserted: 0, connected: 0, skipped: [] as { deviceId: number; reason: string }[] };
     }
     halog('info', `Sync mulai — ${devices.length} perangkat terpetakan`);
 
     const byId = new Map((await this.states()).map((s) => [s.entity_id, s]));
-    let inserted = 0;
+    let inserted = 0, connected = 0;
     const skipped: { deviceId: number; reason: string }[] = [];
 
     for (const device of devices) {
+      // Connectivity is a successful current HA observation, independent of sensor value changes.
+      if (this.mappedIds(device).some(id => {
+        const state=byId.get(id)?.state;
+        return state != null && !['unknown','unavailable',''].includes(state);
+      })) {
+        await this.devices.update(device.id,{lastSeenAt:new Date()});
+        connected++;
+      }
       const values: Partial<Record<(typeof HA_METRICS)[number] | 'mcbPower' | 'mcbVoltage' | 'mcbCurrent' | 'mcbEnergy' | 'systemPower' | 'systemEnergy', number>> = {};
       const missing: string[] = [];
       const raw: Record<string, unknown> = {};
@@ -272,11 +297,10 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
         systemEnergyMeter: values.systemEnergy != null ? device.haMcbSensors?.systemEnergy : null,
         source: 'ha' }));
       halog('info', `✓ Data "${device.name}" tersimpan`, { tersimpan: values, mentah: raw });
-      await this.devices.update(device.id, { lastSeenAt: latest ? new Date(latest) : new Date() });
       inserted++;
     }
 
-    return { devices: devices.length, inserted, skipped };
+    return { devices: devices.length, inserted, connected, skipped };
   }
 
   // ---------- HTTP ----------

@@ -5,8 +5,11 @@ aplikasi pada panel terpilih, atau Pengaturan greenhouse di website. Pilihan
 tersimpan di `devices.growingMedium`: `soil` atau `hydroponic`.
 Nama dan nomor panel tidak menentukan media tanam secara otomatis.
 
-Panel tanah menampilkan smart valve pengisian, level tandon utama, pompa utama
-untuk penyiraman, dan blower beserta pengaturan otomatis blower. Nutrisi A/B,
+Panel tanah menampilkan Kondisi Air dan Monitoring Sensor Lainnya seperti
+panel lain, ditambah smart valve pengisian, level tandon utama, pompa utama
+untuk penyiraman, dan blower beserta pengaturan otomatis blower. Setiap soil
+sensor hanya memuat kelembapan tanah dan suhu tanah, tanpa mencampurnya dengan
+suhu udara. Kartu dan menu pemakaian listrik dihapus dari web/APK. Nutrisi A/B,
 pH, sirkulasi, tirai, dan tandon larutan A/B tidak muncul dalam kontrol harian.
 Smart valve menggunakan pemetaan `accessories.valve`, pompa penyiraman memakai
 `accessories.plugs[0]`, level memakai tandon `main`, dan blower memakai MCB.

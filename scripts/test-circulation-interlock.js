@@ -40,30 +40,32 @@ test('configuration saves freely; circulation is checked before every dose, whil
   try {
     for(const unavailable of ['off','unavailable','unknown']){
       state=unavailable;await automatic.save(d.id,config);await automatic.tick();
-      assert.equal((await latest()).automaticNutrients.enabled,false);
+      assert.equal((await latest()).automaticNutrients.enabled,true);
       assert.match((await latest()).automaticState.message,/Sirkulasi/);
     }
     state='on';await devices.update(d.id,{accessories:defaultAccessories()});
     await automatic.save(d.id,config);await automatic.tick();
-    assert.equal((await latest()).automaticNutrients.enabled,false);
+    assert.equal((await latest()).automaticNutrients.enabled,true);
     await devices.update(d.id,{accessories:mapping});
     await automatic.save(d.id,config);await sample(700,6.15);await automatic.tick();
     assert.equal(calls.at(-1),'ab');
     state='off';await automatic.tick();
     assert.equal(calls.at(-1),'stop-ab','OFF cancels active AB even with no new reading');
-    assert.equal((await latest()).automaticNutrients.enabled,false);
+    assert.equal((await latest()).automaticNutrients.enabled,true);
     assert.match((await latest()).automaticState.message,/Sirkulasi/);
-    state='on';await automatic.tick();assert.equal((await latest()).automaticNutrients.enabled,false,'requires explicit re-enable');
+    assert.equal((await latest()).automaticState.requiresReview,true);
+    const interruptedCount=calls.length;
+    state='on';await automatic.tick();assert.equal(calls.length,interruptedCount,'interrupted dose is never retried blindly');assert.equal((await latest()).automaticNutrients.enabled,true,'farmer mode remains active while review blocks another dose');
     await automatic.save(d.id,config);await sample(900,5.7);await automatic.tick();assert.equal(calls.at(-1),'phUp');
     fail=true;await automatic.tick();assert.equal(calls.at(-1),'stop-ph','unconfirmed circulation cancels active pH');fail=false;
     await automatic.save(d.id,config);await sample(900,6.6);await automatic.tick();assert.equal(calls.at(-1),'phDown');
     const active=(await latest()).lastPhDose;
     await devices.update(d.id,{lastPhDose:{...active,status:'completed',finishedAt:new Date().toISOString()}});
-    state='off';await automatic.tick();assert.equal((await latest()).automaticNutrients.enabled,false,'OFF during mixing wait pauses');
+    state='off';await automatic.tick();assert.equal((await latest()).automaticNutrients.enabled,true,'OFF during mixing wait pauses');
     state='on';await automatic.save(d.id,config);await sample(700,6.15);
     const before=calls.length;offAfterRead=true;await automatic.tick();
     assert.equal(calls.length,before,'second ON check prevents dispatch if pump turned off after evaluation started');
-    assert.equal((await latest()).automaticNutrients.enabled,false);
+    assert.equal((await latest()).automaticNutrients.enabled,true);
     await automatic.save(d.id,{...config,enabled:false});
   } finally {
     automatic.onModuleDestroy();await db.destroy();global.fetch=originalFetch;

@@ -29,7 +29,7 @@ export class AutomaticNutrientsDto extends NutrientRange {
   @IsInt() @Min(1) @Max(100) maxCycles: number;
   @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) plantedOn?: string;
 }
-export type AutomaticState = { cycles: number; ppmCorrecting?: boolean; message: string; lastReadingId?: number; lastSensorReport?: string; waitUntil?: string; phase?: 'ppm' | 'ph'; };
+export type AutomaticState = { paused?: boolean; requiresReview?: boolean; cycles: number; ppmCorrecting?: boolean; message: string; lastReadingId?: number; lastSensorReport?: string; waitUntil?: string; phase?: 'ppm' | 'ph'; };
 export function plantAge(plantedOn?: string, now = new Date()): number | null {
   if (!plantedOn) return null;
   const date = Date.parse(`${plantedOn}T00:00:00+08:00`);

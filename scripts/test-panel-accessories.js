@@ -15,6 +15,11 @@ test('accessory mapping validates required slots and restricts physical controls
     assert.ok((await validate(plainToInstance(PanelAccessories,config))).length > 0);
   }
   assert.ok((await validate(plainToInstance(AccessoryCommand,{key:'relay1',action:'ON'}))).length > 0);
+  const soil=plainToInstance(PanelAccessories,{...defaultAccessories(),soils:[{
+    name:'Soil 1',moisture:'sensor.soil_humidity',temperature:'sensor.soil_temperature',entity:'switch.unrelated',depth:'sensor.depth',
+  }]});
+  assert.equal((await validate(soil,{whitelist:true})).length,0);
+  assert.deepEqual(Object.keys(soil.soils[0]).sort(),['moisture','name','temperature']);
 });
 
 test('migration, two plugs, valve, multiple soils and missing readings remain panel scoped', async () => {
