@@ -44,12 +44,12 @@ test('automatic control handles dosing, fresh feedback, HST, stop, restart, faul
   await service.save(d.id,config);await sample(700,6,130000);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false,'stale reading pauses');
   await service.save(d.id,config);await sample(700,null);await service.tick();assert.equal((await latest()).automaticNutrients.enabled,false);
   const plantedOn=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
-  await service.save(d.id,{...config,plantedOn,stages:[{fromDay:0,toDay:7,targetPpm:600,targetPh:6}]});
-  await sample(700,6);await service.tick();assert.equal(calls.length,before,'HST target 600 replaces base target 800');
-  assert.equal(service.status(await latest()).hst,0);
-  await assert.rejects(service.save(d.id,{...config,plantedOn,stages:[{fromDay:1,toDay:7,targetPpm:600,targetPh:6}]}));
-  await assert.rejects(service.save(d.id,{...config,plantedOn,stages:[{fromDay:0,toDay:7,targetPpm:600,targetPh:6},{fromDay:7,toDay:14,targetPpm:800,targetPh:6}]}));
-  await service.save(d.id,{...config,enabled:false});await sample(500,5);await service.tick();assert.equal(calls.length,before);
+  await service.save(d.id,{...config,plantedOn,fromDay:65,toDay:1,stages:[{fromDay:1,toDay:7,targetPpm:600,targetPh:6}]});
+  await sample(700,6);await service.tick();assert.equal(calls.length,before+1,'legacy HST stages do not override base targets');
+  assert.equal(service.status(await latest()).hst,null);
+  assert.deepEqual((await latest()).automaticNutrients.stages,[]);
+  await service.save(d.id,{...config,enabled:false});await sample(500,5);
+  const stoppedCount=calls.length;await service.tick();assert.equal(calls.length,stoppedCount);
   const oldFetch=global.fetch,oldBase=process.env.HA_BASE_URL,oldToken=process.env.HA_TOKEN;
   process.env.HA_BASE_URL='http://ha.invalid';process.env.HA_TOKEN='test';
   try {
@@ -69,7 +69,7 @@ test('automatic control handles dosing, fresh feedback, HST, stop, restart, faul
  } finally {service.onModuleDestroy();await db.destroy();}
 });
 
-test('min-max midpoints drive repeated PPM and pH feedback, HST expiration and history',async()=>{
+test('min-max midpoints drive repeated PPM and pH feedback, legacy HST independence and history',async()=>{
  const db=new DataSource({...databaseOptions(),database:':memory:'});await db.initialize();await db.runMigrations();
  const devices=db.getRepository(Device),readings=db.getRepository(SensorReading);
  const owner=await db.getRepository(User).save({name:'Test',email:'range@test.invalid',passwordHash:'unused',role:'user'});
@@ -98,11 +98,54 @@ test('min-max midpoints drive repeated PPM and pH feedback, HST expiration and h
   await sample(900,6.15);await service.tick();assert.equal(calls.length,atCenter+2);
   await assert.rejects(service.save(d.id,{...c,ppmMin:1000,ppmMax:800}));
   await assert.rejects(service.save(d.id,{...c,phMin:7,phMax:5}));
-  await assert.rejects(service.save(d.id,{...c,fromDay:65,toDay:1}));
+
   let saved=await devices.findOneByOrFail({id:d.id});assert.equal(saved.nutrientSettingsHistory.length,1);assert.equal(saved.nutrientSettingsHistory[0].config.ppmMin,800);
-  // Expiration is checked even when there is no new sensor report.
+  // Persisted legacy HST dates must not expire automatic mixing.
   const oldDay=new Date(Date.now()+8*3600000-66*86400000).toISOString().slice(0,10);
   await devices.update(d.id,{automaticNutrients:{...c,plantedOn:oldDay}});
-  await service.tick();saved=await devices.findOneByOrFail({id:d.id});assert.equal(saved.automaticNutrients.enabled,false);assert.match(saved.automaticState.message,/HST/);
+  await service.tick();saved=await devices.findOneByOrFail({id:d.id});assert.equal(saved.automaticNutrients.enabled,true);assert.equal(service.status(saved).targets.ppmMin,800);
  }finally{service.onModuleDestroy();await db.destroy();}
+});
+
+
+test('real automatic dosing runs timed A/B and pH pulses without recipe or calibration', async () => {
+ const {NutrientsService}=require('../dist/devices/nutrients.service');
+ const {RelayCommand}=require('../dist/devices/relay-command.entity');
+ const db=new DataSource({...databaseOptions(),database:':memory:'});await db.initialize();await db.runMigrations();
+ const devices=db.getRepository(Device),readings=db.getRepository(SensorReading);
+ const owner=await db.getRepository(User).save({name:'Test',email:'pulse@test.invalid',passwordHash:'unused',role:'user'});
+ const d=await devices.save({name:'No calibration',ownerId:owner.id,apiKey:'pulse',relayLabels:[],
+   haRelays:{relay1:'switch.a',relay2:'switch.b',relay3:'switch.up',relay4:'switch.down'}});
+ const dispatched=[];
+ const relay={
+   reserveMix:()=>Symbol(), releaseMix:()=>{}, mixCancelled:()=>false, cancelMix:async()=>{},
+   status:async()=>[1,2,3,4].map(relay=>({relay,entityId:'switch.'+relay,state:'off'})),
+   execute:async(command)=>{dispatched.push({relay:command.relay,durationMs:command.durationMs});},
+ };
+ const nutrients=new NutrientsService(devices,db.getRepository(RelayCommand),relay);
+ const service=new AutomaticNutrientsService(devices,readings,nutrients,{circulationRunning:async()=>true});
+ const sample=(tds,ph)=>readings.save({deviceId:d.id,tds,ph,source:'http',createdAt:new Date()});
+ const finished=async(field)=>{
+   for(let i=0;i<100;i++) {
+     const value=(await devices.findOneByOrFail({id:d.id}))[field];
+     if(value?.status==='completed') return value;
+     await new Promise(resolve=>setImmediate(resolve));
+   }
+   assert.fail('Timed dose did not complete');
+ };
+ try {
+   await service.save(d.id,{...config,plantedOn:'2000-01-01',fromDay:0,toDay:1});
+   await sample(700,6);await service.tick();
+   const mix=await finished('lastMix');
+   assert.deepEqual([...dispatched].sort((a,b)=>a.relay-b.relay),[{relay:1,durationMs:1000},{relay:2,durationMs:1000}]);
+   assert.equal(mix.aMl,undefined);assert.equal(mix.bMl,undefined);assert.equal(mix.liters,undefined);
+   assert.equal(mix.recipe,null);
+   await devices.update(d.id,{lastMix:{...mix,finishedAt:new Date(Date.now()-61000).toISOString()}});
+   await sample(800,5.5);await service.tick();
+   const ph=await finished('lastPhDose');
+   assert.deepEqual(dispatched.at(-1),{relay:3,durationMs:1000});assert.equal(ph.ml,undefined);
+   assert.equal((await devices.findOneByOrFail({id:d.id})).dosingPumps,null,'no invented calibration is persisted');
+   await service.save(d.id,{...config,enabled:false});
+   const count=dispatched.length;await sample(500,5);await service.tick();assert.equal(dispatched.length,count);
+ } finally {service.onModuleDestroy();await nutrients.onModuleDestroy();await db.destroy();}
 });

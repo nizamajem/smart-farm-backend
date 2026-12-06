@@ -1,4 +1,24 @@
-# Kalibrasi pompa 30 November 2026
+# Campur Nutrisi sederhana
+
+Halaman aplikasi menampilkan bacaan air, min?maks TDS dalam ppm, min?maks pH,
+toggle Mode Otomatis, dan Simpan Pengaturan. HST, jenis tanaman, riwayat
+pengaturan, dan pengaturan lanjutan tidak muncul pada alur ini. Batas target
+bisa diedit dan disimpan saat otomatis masih aktif. Toggle langsung menyimpan
+mode tanpa dialog tambahan.
+
+Otomatis tidak membutuhkan resep atau kalibrasi. Setiap koreksi menjalankan
+A dan B bersama selama 1 detik, atau satu pompa pH selama 1 detik. Backend
+kemudian menunggu 60 detik dan bacaan baru sebelum menambahkan lagi. Volume
+ml/liter tidak diasumsikan dan tidak dicatat sebagai hasil pengukuran.
+Data HST lama, tanggal tanam, serta tahap HST diabaikan oleh kontrol otomatis.
+Kalibrasi dan resep manual lama tetap kompatibel dengan endpoint dosis manual.
+
+Pengaturan dapat disimpan tanpa menunggu alat tersedia. Saat menjalankan dosis,
+pemetaan relay, konfirmasi relay, sirkulasi ON, sensor valid/baru, pencegahan
+dosis ganda, serta batas siklus tetap diperiksa. Default aplikasi memakai
+maksimum 100 siklus. Restart backend menghentikan otomatis seperti sebelumnya.
+
+# Kalibrasi manual terdahulu, 30 November 2026
 
 Data A dan B berlaku untuk masing-masing larutan: 15 detik menghasilkan 90 ml,
 10 detik 50 ml, dan 5 detik 25 ml. Debit gabungan = total volume / total waktu
@@ -29,7 +49,7 @@ masuk rentang namun belum mencapai titik tengah. A dan B ditambahkan bersama
 sampai PPM mencapai/melewati titik tengah. PPM tinggi tidak diturunkan otomatis.
 pH Up/Down dipilih relatif terhadap titik tengah, dengan pita berhenti sebesar
 plus/minus nilai terkecil dari 0,05 pH atau 10% lebar rentang agar pembulatan
-sensor tidak terus menukar kedua pompa. Setiap dosis memakai jumlah yang diatur,
+sensor tidak terus menukar kedua pompa. Setiap dosis otomatis memakai pulsa waktu singkat,
 kemudian menunggu jeda pencampuran dan pembacaan baru. Kenaikan PPM atau perubahan
 pH per ml tidak diasumsikan. Batas siklus, usia sensor, durasi pompa, dan jeda
 pencampuran tetap berlaku; saat batas siklus tercapai, otomatis dijeda.
@@ -37,8 +57,8 @@ pencampuran tetap berlaku; saat batas siklus tercapai, otomatis dijeda.
 ## Syarat sirkulasi untuk otomatis
 
 Pompa Sirkulasi harus dipetakan pada Smart Plug 2 (`accessories.plugs[1].entity`)
-dan status Home Assistant harus ON saat otomatis diaktifkan. Backend memeriksa
-lagi sebelum setiap dosis dan pada evaluasi otomatis setiap 10 detik, termasuk
+dan status Home Assistant harus ON sebelum dosis dijalankan. Backend memeriksa
+sebelum setiap dosis dan pada evaluasi otomatis setiap 10 detik, termasuk
 saat dosing, jeda pencampuran, dan ketika bacaan sensor belum berubah. Jika
 pemetaan kosong, pompa OFF/unavailable, atau permintaan status gagal, otomatis
 dijeda; pekerjaan dosis yang masih berjalan dihentikan. Pemeriksaan ini

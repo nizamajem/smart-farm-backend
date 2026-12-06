@@ -65,12 +65,6 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
           !['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'].includes(schedule.timeZone))) {
         throw new BadRequestException('Isi jam mulai dan selesai yang berbeda serta zona waktu WIB, WITA, atau WIT.');
       }
-      if (config.enabled) {
-        if (!d.haMcbEntity) throw new BadRequestException('Hubungkan Smart MCB blower terlebih dahulu.');
-        const states = await this.states();
-        this.switchState(d, states);
-        await this.temperature(d, states);
-      }
       await this.devices.update(id, {blowerAutomation: {enabled: config.enabled,
         onTemperature: config.onTemperature, offTemperature: config.offTemperature, schedule}, blowerAutomationState: {
         message: config.enabled ? 'Otomatis aktif. Menunggu pemeriksaan suhu berikutnya.' : 'Mode manual. Anda mengatur ON/OFF blower.',
@@ -96,20 +90,17 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
       const values: number[] = [];
       for (const id of ids) {
         const s = states.find(s => s.entity_id === id);
-        const timestamp = Date.parse(s?.last_reported || s?.last_updated || '');
         const value = s?.state.trim() ? Number(s.state) : NaN;
         const unit = s?.attributes?.unit_of_measurement;
-        if (Number.isFinite(timestamp) && Date.now()-timestamp<=120000 && timestamp<=Date.now()+5000 &&
-            Number.isFinite(value) && value>=-40 && value<=80 && (unit==='\u00b0C' || unit==='C')) values.push(value);
+        if (Number.isFinite(value) && value>=-40 && value<=80 && (unit==='\u00b0C' || unit==='C')) values.push(value);
       }
       if (values.length) return values.reduce((a,b)=>a+b,0)/values.length;
     } else {
       const r = await this.readings.findOne({where:{deviceId:d.id},order:{id:'DESC'}});
       // Cached HA rows cannot substitute for a missing live HA mapping.
-      if (r && r.source !== 'ha' && r.temperature != null && Number.isFinite(r.temperature) && r.temperature>=-40 && r.temperature<=80 &&
-          Date.now()-r.createdAt.getTime()<=120000 && r.createdAt.getTime()<=Date.now()+5000) return r.temperature;
+      if (r && r.source !== 'ha' && r.temperature != null && Number.isFinite(r.temperature) && r.temperature>=-40 && r.temperature<=80) return r.temperature;
     }
-    throw new BadRequestException('Sensor suhu udara belum mengirim bacaan valid dalam 2 menit terakhir.');
+    throw new BadRequestException('Menunggu bacaan suhu udara.');
   }
   async tick() {
     if (this.stopping) return;
@@ -136,8 +127,7 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
       } catch (error) {
         const latest = await this.devices.findOneByOrFail({id:d.id});
         if (latest.blowerAutomation?.enabled) await this.devices.update(d.id, {
-          blowerAutomation:{...latest.blowerAutomation,enabled:false},
-          blowerAutomationState:{message:`Otomatis dijeda. ${(error as Error).message} Status blower tetap perlu diperiksa.`,checkedAt:new Date().toISOString()},
+          blowerAutomationState:{message:`Otomatis aktif. ${(error as Error).message} Akan dicoba lagi.`,checkedAt:new Date().toISOString()},
         });
       } finally { this.locks.delete(d.id); }
     }

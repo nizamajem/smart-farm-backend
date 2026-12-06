@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
 import { LessThan, Repository } from 'typeorm';
@@ -63,6 +63,26 @@ export class DevicesService {
     return this.findOneFor(user, id);
   }
 
+  async setGrowingMedium(user: JwtUser, id: number, growingMedium: 'hydroponic' | 'soil', client?: ClientInfo) {
+    if (user.role !== 'admin') throw new ForbiddenException('Hanya admin yang dapat mengubah media tanam.');
+    if (!['soil', 'hydroponic'].includes(growingMedium)) throw new BadRequestException('Media tanam tidak valid.');
+    const device = await this.getOwned(user, id);
+    await this.devices.update(id, {growingMedium, ...(growingMedium !== 'soil' && device.irrigationAutomation ? {
+      irrigationAutomation:{...device.irrigationAutomation,enabled:false},
+      irrigationState:{stopPending:!!device.irrigationAutomation.enabled || !!device.irrigationState?.stopPending,message:'Media tanam berubah. Penyiraman otomatis nonaktif.'},
+    } : {}), ...(growingMedium === 'soil' ? {
+      automaticNutrients: device.automaticNutrients ? {...device.automaticNutrients,enabled:false} : null,
+      automaticState: {cycles:0,message:'Media tanah. Menggunakan penyiraman tanpa pencampuran nutrisi.'},
+    } : {})});
+    if (growingMedium === 'soil') {
+      // OFF also clears persistent manual dosing switches from older clients.
+      if (Object.values(device.haRelays || {}).some(Boolean) || device.lastMix?.status === 'running') await this.haRelays.cancelMix(device);
+      if (Object.values(device.haRelays || {}).some(Boolean) || device.lastPhDose?.status === 'running') await this.haRelays.cancelMix(device, 'ph');
+    }
+    await this.activity.action(user.sub, 'device.growing-medium', `Mengubah media tanam "${device.name}" menjadi ${growingMedium}`, {deviceId:id,client});
+    return this.findOneFor(user,id);
+  }
+
   async remove(user: JwtUser, id: number, client?: ClientInfo) {
     const device = await this.getOwned(user, id);
     await this.devices.remove(device);
@@ -101,6 +121,7 @@ export class DevicesService {
 
   async queueCommand(user: JwtUser, id: number, dto: CreateCommandDto, client?: ClientInfo) {
     const device = await this.getOwned(user, id);
+    if (device.growingMedium === 'soil' && dto.action === 'ON') throw new BadRequestException('Media tanah tidak menggunakan pompa nutrisi atau pH.');
     const label = device.relayLabels[dto.relay - 1] ?? `Relay ${dto.relay}`;
     const entityId = device.haRelays?.[RELAY_KEYS[dto.relay - 1]];
     const command = await this.commands.save(

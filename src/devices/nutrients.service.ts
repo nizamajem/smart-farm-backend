@@ -51,13 +51,16 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
     try {
       const device = await this.devices.findOneByOrFail({ id });
       if (device.lastPhDose?.requestId === dto.requestId) { this.relays.releaseMix(id, token); return this.status(device); }
+      if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi atau pH.');
       if (automatic && !device.automaticNutrients?.enabled) throw new ConflictException('Otomatis sudah dinonaktifkan.');
-      const plan = this.phPlan(device, dto.channel, dto.ml);
-      if (dto.calibrationKey !== plan.calibrationKey) throw new ConflictException('Kalibrasi berubah. Hitung ulang dosis pH.');
+      // Automatic feedback uses a short timed pulse; no ml conversion is assumed.
+      const plan = automatic ? { seconds: 1, ready: !!device.haRelays?.[dto.channel === 'phUp' ? 'relay3' : 'relay4'],
+        issues: ['Hubungkan relay pH di Pengaturan alat.'], calibrationKey: '' } : this.phPlan(device, dto.channel, dto.ml);
+      if (!automatic && dto.calibrationKey !== plan.calibrationKey) throw new ConflictException('Kalibrasi berubah. Hitung ulang dosis pH.');
       if (!plan.ready) throw new BadRequestException(plan.issues.join(' '));
       const states = await this.relays.status(device);
       if (states.some(state => state.entityId && state.state !== 'off')) throw new ConflictException('Pastikan semua relay yang terhubung berstatus Mati sebelum menambahkan pH.');
-      const dose: NonNullable<Device['lastPhDose']> = { requestId: dto.requestId, channel: dto.channel, ml: dto.ml, seconds: plan.seconds!, status: 'running', startedAt: new Date().toISOString() };
+      const dose: NonNullable<Device['lastPhDose']> = { requestId: dto.requestId, channel: dto.channel, ...(automatic ? {} : {ml: dto.ml}), seconds: plan.seconds!, status: 'running', startedAt: new Date().toISOString() };
       await this.devices.update(id, { lastPhDose: dose });
       const job = this.runPh(device, dose, token, userId);
       this.phJobs.set(id, job);
@@ -151,14 +154,17 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
       const device = await this.devices.findOneByOrFail({ id });
       if (device.lastMix?.requestId === dto.requestId) { this.relays.releaseMix(id, token); return this.status(device); }
       if (!dto.newWater && dto.mode !== 'correction') throw new BadRequestException('Konfirmasi air belum diberi AB mix');
+      if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi atau pH.');
       if (automatic && !device.automaticNutrients?.enabled) throw new ConflictException('Otomatis sudah dinonaktifkan.');
-      const plan = this.plan(device, dto.liters);
-      if (dto.calibrationKey !== plan.calibrationKey) throw new ConflictException('Kalibrasi berubah. Hitung ulang takaran.');
+      const plan = automatic ? { aSeconds: 1, bSeconds: 1, aMl: undefined, bMl: undefined,
+        ready: !!device.haRelays?.relay1 && !!device.haRelays?.relay2,
+        issues: ['Hubungkan relay A dan B di Pengaturan alat.'], calibrationKey: '' } : this.plan(device, dto.liters);
+      if (!automatic && dto.calibrationKey !== plan.calibrationKey) throw new ConflictException('Kalibrasi berubah. Hitung ulang takaran.');
       if (!plan.ready) throw new BadRequestException(plan.issues.join(' '));
       const states = await this.relays.status(device);
       const unavailable = states.filter(s => (s.relay <= 2 || s.entityId) && s.state !== 'off');
       if (unavailable.length) throw new ConflictException(`Campuran belum dimulai. ${unavailable.map(s => `Relay ${s.relay}${s.entityId ? ` (${s.entityId})` : ''}: ${s.state === 'on' ? 'masih menyala' : 'status belum tersedia'}`).join('; ')}. Periksa entity dan pastikan relay Mati di Home Assistant.`);
-      const mix: NonNullable<Device['lastMix']> = { requestId: dto.requestId, mode: dto.mode ?? 'initial', status: 'running', liters: dto.liters, aSeconds: plan.aSeconds!, bSeconds: plan.bSeconds!, aMl: plan.aMl, bMl: plan.bMl, recipe: this.status(device).recipe, startedAt: new Date().toISOString() };
+      const mix: NonNullable<Device['lastMix']> = { requestId: dto.requestId, mode: dto.mode ?? 'initial', status: 'running', ...(automatic ? {} : {liters: dto.liters}), aSeconds: plan.aSeconds!, bSeconds: plan.bSeconds!, aMl: plan.aMl, bMl: plan.bMl, recipe: automatic ? null : this.status(device).recipe, startedAt: new Date().toISOString() };
       await this.devices.update(id, { lastMix: mix });
       const job = this.run(device, mix, token, userId);
       this.jobs.set(id, job);

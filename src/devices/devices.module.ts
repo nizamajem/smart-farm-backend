@@ -13,11 +13,13 @@ import { NutrientsService } from './nutrients.service';
 import { NutrientsController } from './nutrients.controller';
 import { AutomaticBlowerController } from './automatic-blower.controller';
 import { AutomaticBlowerService } from './automatic-blower.service';
+import { IrrigationService } from './irrigation.service';
+import { IrrigationController } from './irrigation.controller';
 
 @Module({
   imports: [TypeOrmModule.forFeature([Device, SensorReading, RelayCommand])],
-  controllers: [DevicesController, NutrientsController, AutomaticBlowerController],
-  providers: [AutomaticBlowerService,AutomaticNutrientsService,PanelAccessoriesService, DevicesService, DeviceEvents, HaRelayService, NutrientsService],
+  controllers: [DevicesController, NutrientsController, AutomaticBlowerController, IrrigationController],
+  providers: [IrrigationService,AutomaticBlowerService,AutomaticNutrientsService,PanelAccessoriesService, DevicesService, DeviceEvents, HaRelayService, NutrientsService],
   exports: [DevicesService, DeviceEvents, HaRelayService, TypeOrmModule],
 })
 export class DevicesModule {}

@@ -9,7 +9,7 @@ const {AutomaticNutrientsService}=require('../dist/devices/automatic-nutrients.s
 const {PanelAccessoriesService}=require('../dist/devices/panel-accessories.service');
 const {defaultAccessories}=require('../dist/devices/panel-accessories');
 
-test('circulation must be ON at activation, before every dose, while dosing and settling',async()=>{
+test('configuration saves freely; circulation is checked before every dose, while dosing and settling',async()=>{
   const originalFetch=global.fetch, oldBase=process.env.HA_BASE_URL, oldToken=process.env.HA_TOKEN;
   process.env.HA_BASE_URL='http://ha.invalid';process.env.HA_TOKEN='test';
   let state='off', fail=false, offAfterRead=false;
@@ -39,10 +39,13 @@ test('circulation must be ON at activation, before every dose, while dosing and 
   const sample=(tds,ph)=>readings.save({deviceId:d.id,tds,ph,source:'http',createdAt:new Date()});
   try {
     for(const unavailable of ['off','unavailable','unknown']){
-      state=unavailable;await assert.rejects(automatic.save(d.id,config),/Pompa Sirkulasi/);
+      state=unavailable;await automatic.save(d.id,config);await automatic.tick();
+      assert.equal((await latest()).automaticNutrients.enabled,false);
+      assert.match((await latest()).automaticState.message,/Sirkulasi/);
     }
     state='on';await devices.update(d.id,{accessories:defaultAccessories()});
-    await assert.rejects(automatic.save(d.id,config),/Pompa Sirkulasi/);
+    await automatic.save(d.id,config);await automatic.tick();
+    assert.equal((await latest()).automaticNutrients.enabled,false);
     await devices.update(d.id,{accessories:mapping});
     await automatic.save(d.id,config);await sample(700,6.15);await automatic.tick();
     assert.equal(calls.at(-1),'ab');

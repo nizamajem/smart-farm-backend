@@ -29,6 +29,9 @@ export class Device {
   @Column({ default: '' })
   location: string;
 
+  @Column({ type: 'varchar', default: 'hydroponic' })
+  growingMedium: 'hydroponic' | 'soil';
+
   /** Kunci yang ditanam di firmware ESP32, dikirim lewat header x-device-key. */
   @Column({ unique: true })
   apiKey: string;
@@ -53,6 +56,12 @@ export class Device {
   accessories: import('./panel-accessories').PanelAccessories | null;
 
   @Column('simple-json', { nullable: true })
+  irrigationAutomation: import('./irrigation').IrrigationConfig | null;
+
+  @Column('simple-json', { nullable: true })
+  irrigationState: import('./irrigation').IrrigationState | null;
+
+  @Column('simple-json', { nullable: true })
   automaticNutrients: import('./automatic-nutrients').AutomaticNutrientsDto | null;
 
   @Column('simple-json', { nullable: true })
@@ -75,10 +84,10 @@ export class Device {
   dosingPumps: Partial<Record<'a' | 'b' | 'phUp' | 'phDown', { seconds: number; ml: number }>> | null;
 
   @Column('simple-json', { nullable: true })
-  lastMix: { requestId: string; mode?: 'initial' | 'correction'; status: string; liters: number; aSeconds: number; bSeconds: number; aMl?: number; bMl?: number; phase?: 'a' | 'b' | 'ab' | 'finishing'; completedChannels?: string[]; recipe?: { version: 2; waterLiters: number; aMl: number; bMl: number; crop?: string; plantAgeDays?: number; targetTds?: number; targetPh?: number } | null; phaseStartedAt?: string; startedAt: string; finishedAt?: string; error?: string } | null;
+  lastMix: { requestId: string; mode?: 'initial' | 'correction'; status: string; liters?: number; aSeconds: number; bSeconds: number; aMl?: number; bMl?: number; phase?: 'a' | 'b' | 'ab' | 'finishing'; completedChannels?: string[]; recipe?: { version: 2; waterLiters: number; aMl: number; bMl: number; crop?: string; plantAgeDays?: number; targetTds?: number; targetPh?: number } | null; phaseStartedAt?: string; startedAt: string; finishedAt?: string; error?: string } | null;
 
   @Column('simple-json', { nullable: true })
-  lastPhDose: { requestId: string; channel: 'phUp' | 'phDown'; ml: number; seconds: number; status: string; startedAt: string; finishedAt?: string; error?: string } | null;
+  lastPhDose: { requestId: string; channel: 'phUp' | 'phDown'; ml?: number; seconds: number; status: string; startedAt: string; finishedAt?: string; error?: string } | null;
 
   @Column()
   ownerId: number;

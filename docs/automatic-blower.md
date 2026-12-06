@@ -21,15 +21,16 @@ Mengubah suhu dari aplikasi mempertahankan jadwal website yang tersimpan.
 Kontrol manual tetap menonaktifkan otomatis. Di luar jadwal, perintah OFF
 tidak memerlukan pembacaan suhu baru; status MCB tetap harus tersedia.
 
-Sensor memakai rata-rata suhu udara HA yang valid dan melapor dalam dua menit
-terakhir, dengan satuan Celsius. Suhu air tidak dipakai. Tanpa mapping suhu HA,
-pembacaan suhu langsung HTTP/MQTT terbaru dapat dipakai. Data HA tersimpan yang
-baru dimasukkan tidak menggantikan timestamp laporan sensor aslinya.
+Pengaturan dapat disimpan dan otomatis dapat diaktifkan tanpa menunggu sensor,
+MCB, atau koneksi Home Assistant tersedia. Tidak ada batas umur bacaan dua menit.
+Sensor memakai rata-rata suhu udara HA yang valid dengan satuan Celsius. Suhu air tidak dipakai. Tanpa mapping suhu HA,
+pembacaan suhu langsung HTTP/MQTT terakhir dapat dipakai. Data HA tersimpan
+tidak menggantikan mapping sensor HA yang belum tersedia.
 
 Mode/suhu disimpan per panel dan tetap berlaku saat aplikasi ditutup. Backend
-yang dimulai kembali memeriksa aturan tersimpan dengan sensor terbaru. Jika
-sensor, jaringan, atau konfirmasi MCB bermasalah, otomatis dinonaktifkan dan
-pesan status disimpan. Mode manual tidak mengubah ON/OFF secara otomatis.
+yang dimulai kembali memeriksa aturan tersimpan. Jika sensor, jaringan, atau
+konfirmasi MCB belum tersedia, otomatis tetap aktif dan mencoba lagi pada
+pemeriksaan berikutnya. Pesan status disimpan. Mode manual tidak mengubah ON/OFF secara otomatis.
 Perintah manual ON/OFF blower menonaktifkan aturan otomatis, termasuk dari
 klien lama. Mengubah mapping MCB juga menonaktifkan aturan agar pengguna dapat
 memeriksa alat sebelum mengaktifkannya kembali.

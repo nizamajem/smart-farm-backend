@@ -38,6 +38,11 @@ export class CreateDeviceDto {
   relayLabels?: string[];
 }
 
+export class GrowingMediumDto {
+  @IsIn(['hydroponic', 'soil'])
+  growingMedium: 'hydroponic' | 'soil';
+}
+
 export class UpdateDeviceDto {
   @Transform(trim)
   @IsString()

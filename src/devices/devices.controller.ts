@@ -6,7 +6,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard, JwtUser } from '../auth/jwt-auth.guard';
 import { Client, ClientInfo } from '../activity/client-info.decorator';
 import { DevicesService } from './devices.service';
-import { CreateCommandDto, CreateDeviceDto, UpdateDeviceDto, ReadingsQueryDto } from './dto';
+import { CreateCommandDto, CreateDeviceDto, UpdateDeviceDto, ReadingsQueryDto, GrowingMediumDto } from './dto';
 
 @Controller('devices')
 @UseGuards(JwtAuthGuard)
@@ -53,6 +53,14 @@ export class DevicesController {
   @Patch(':id')
   update(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: UpdateDeviceDto, @Client() client: ClientInfo) {
     return this.devices.update(user, id, dto, client);
+  }
+
+  @Patch(':id/growing-medium')
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  setGrowingMedium(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number,
+    @Body() dto: GrowingMediumDto, @Client() client: ClientInfo) {
+    return this.devices.setGrowingMedium(user, id, dto.growingMedium, client);
   }
 
   @Delete(':id')

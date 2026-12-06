@@ -29,7 +29,7 @@ test('daily window uses the chosen timezone, exact boundaries and overnight rang
  assert.equal(active('13:59:59',overnight),false);
 });
 
-test('blower follows fresh air temperature with hysteresis, manual override, faults and owner access',async()=>{
+test('blower saves without live prerequisites and retries faults while following temperature and owner access',async()=>{
  const oldFetch=global.fetch,oldBase=process.env.HA_BASE_URL,oldToken=process.env.HA_TOKEN;
  process.env.HA_BASE_URL='http://ha.invalid';process.env.HA_TOKEN='test';
  const db=new DataSource({...databaseOptions(),database:':memory:'});await db.initialize();await db.runMigrations();
@@ -77,24 +77,47 @@ test('blower follows fresh air temperature with hysteresis, manual override, fau
    temperature='35';await service.tick();assert.equal(state,'on');
    await relays.executeMcb(d.id,'OFF');assert.equal(state,'off');assert.equal((await latest()).blowerAutomation.enabled,false);
    const manualCount=calls.length;await service.tick();assert.equal(calls.length,manualCount,'manual override is never undone');
-   await service.save(d.id,config);age=130000;await service.tick();
-   assert.equal((await latest()).blowerAutomation.enabled,false,'stale underlying sensor pauses automatic');
-   assert.equal(state,'off');await assert.rejects(service.save(d.id,config),/2 menit/);
-   age=0;unit='F';await assert.rejects(service.save(d.id,config),/2 menit/);unit='\u00b0C';
-   temperature='unavailable';await assert.rejects(service.save(d.id,config),/2 menit/);temperature='35';
+   age=130000;await service.save(d.id,config);await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,true,'old temperature reports do not block automatic');
+   assert.equal(state,'on');
+   await relays.executeMcb(d.id,'OFF');
+   age=0;unit='F';await service.save(d.id,config);await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,true,'invalid units do not disable saved mode');
+   assert.equal(state,'off','invalid units cannot drive the relay');unit='\u00b0C';
+   temperature='unavailable';await service.save(d.id,config);await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,true);
+   assert.equal(state,'off','missing temperature waits without switching');
+   assert.match((await latest()).blowerAutomationState.message,/Menunggu bacaan/);
+   temperature='35';await service.tick();assert.equal(state,'on','recovers automatically when temperature returns');
+   await relays.executeMcb(d.id,'OFF');
    await service.save(d.id,config);confirm=false;await service.tick();
-   assert.equal((await latest()).blowerAutomation.enabled,false,'unconfirmed ON pauses and never reports success');confirm=true;
-   await service.save(d.id,config);fail=true;await service.tick();
-   assert.equal((await latest()).blowerAutomation.enabled,false);fail=false;
+   assert.equal((await latest()).blowerAutomation.enabled,true,'unconfirmed command is retried');
+   assert.match((await latest()).blowerAutomationState.message,/Akan dicoba lagi/);confirm=true;
+   fail=true;await service.save(d.id,config);await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,true,'HA outage does not block saving or disable mode');
+   fail=false;await service.tick();assert.equal(state,'on','recovers after HA outage');
+   await relays.executeMcb(d.id,'OFF');
+   await devices.update(d.id,{haMcbEntity:null});
+   await service.save(d.id,config);await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,true,'missing MCB does not block saving');
+   assert.equal(state,'off');
+   await devices.update(d.id,{haMcbEntity:'switch.blower'});
+   const savedBase=process.env.HA_BASE_URL;delete process.env.HA_BASE_URL;
+   try {
+     await service.save(d.id,config);await service.tick();
+     assert.equal((await latest()).blowerAutomation.enabled,true,'unconfigured HA does not block saving');
+   } finally {process.env.HA_BASE_URL=savedBase;}
    await service.save(d.id,{...config,enabled:false});assert.equal(state,'off','switching mode alone does not change relay');
    await devices.update(d.id,{haEntities:{temperature:'sensor.air',temperature2:'sensor.air2'}});
    temperature='35';second='25';await service.save(d.id,config);await service.tick();assert.equal(state,'off','averages valid air sensors');
    temperature='37';await service.tick();assert.equal(state,'on');
-   // A fresh database insertion must not disguise an old HA physical report.
-   age=130000;await readings.save({deviceId:d.id,temperature:35,source:'ha'});await service.tick();
-   assert.equal((await latest()).blowerAutomation.enabled,false);assert.equal(state,'on','sensor failure does not blindly turn ventilation OFF');
+   // Invalid live HA readings cannot be replaced by cached HA database rows.
+   temperature='unavailable';second='unavailable';
+   await readings.save({deviceId:d.id,temperature:35,source:'ha'});await service.tick();
+   assert.equal((await latest()).blowerAutomation.enabled,true);assert.equal(state,'on','missing sensor preserves last relay state');
    age=0;await devices.update(d.id,{haEntities:null});
-   await assert.rejects(service.save(d.id,config),/2 menit/);
+   await service.save(d.id,config);await service.tick();
+   assert.equal(state,'on','cached HA rows do not substitute for a missing mapping');
    await readings.save({deviceId:d.id,temperature:27,source:'http',createdAt:new Date()});
    await service.save(d.id,config);await service.tick();assert.equal(state,'off','fresh direct sensor can drive the blower');
 

@@ -74,8 +74,8 @@ test('real HTTP validation explains errors; sensor saves preserve pH and dosing 
     assert.equal(autoSaved.status,200);
     const autoStatus=await autoSaved.json();
     assert.equal(autoStatus.config.ppmMin,800);assert.equal(autoStatus.config.ppmMax,1000);
-    assert.equal(autoStatus.config.phMin,5.8);assert.equal(autoStatus.config.toDay,65);
-    assert.equal(autoStatus.history.length,1);
+    assert.equal(autoStatus.config.phMin,5.8);assert.equal(autoStatus.config.toDay,undefined);
+    assert.equal(autoStatus.history.length,0);
     assert.equal((await put('automatic',{...automaticConfig,ppmMin:1100})).status,400,'inverted range rejected over HTTP');
     const autoDenied=await fetch(`${base}/api/devices/${d.id}/nutrients/automatic`);
     assert.equal(autoDenied.status,401);

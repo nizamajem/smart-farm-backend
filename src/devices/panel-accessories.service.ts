@@ -5,6 +5,7 @@ import { Device } from './device.entity';
 import { SettingsService } from '../settings/settings.service';
 import { AccessoryCommand, defaultAccessories, defaultTanks, PanelAccessories } from './panel-accessories';
 import type { HaState } from '../home-assistant/home-assistant.service';
+import { irrigationActive } from './irrigation';
 
 @Injectable()
 export class PanelAccessoriesService {
@@ -43,7 +44,7 @@ export class PanelAccessoriesService {
       const clean: PanelAccessories = {
         curtain: { name: 'Tirai GH', entity: config.curtain?.entity || '' },
         tanks: (config.tanks || defaultTanks()).map(t => ({ key: t.key, entity: t.entity || '', mode: t.mode, ...(t.mode === 'calibrated' ? {emptyValue: t.emptyValue, fullValue: t.fullValue} : {}) })),
-        plugs: config.plugs.map(p => ({ name: p.name.trim(), entity: p.entity || '' })),
+      plugs: config.plugs.map(p => ({ name: p.name.trim(), entity: p.entity || '' })),
         valve: { name: config.valve.name.trim(), entity: config.valve.entity || '' },
         level: { name: config.level.name.trim(), status: config.level.status || '', depth: config.level.depth || '' },
         soils: config.soils.map(s => ({ name: s.name.trim(), moisture: s.moisture || '', temperature: s.temperature || '' })),
@@ -98,6 +99,7 @@ export class PanelAccessoriesService {
         }
         return {key: t.key, name: t.key === 'main' ? 'Tandon Utama' : t.key === 'a' ? 'Tandon Larutan A' : 'Tandon Larutan B', ...reading, percent};
       }),
+      growingMedium: device.growingMedium || 'hydroponic',
       plugs: config.plugs.map((p, i) => ({ key: `plug${i + 1}`, name: p.name, ...read(p.entity) })),
       valve: { key: 'valve', name: config.valve.name, ...read(config.valve.entity) },
       level: { name: config.level.name, status: read(config.level.status), depth: read(config.level.depth, true) },
@@ -105,20 +107,40 @@ export class PanelAccessoriesService {
     };
   }
 
-  async command(device: Device, dto: AccessoryCommand) {
+  async command(device: Device, dto: AccessoryCommand, automatic = false) {
     if (this.saving || this.busy.has(device.id)) throw new ConflictException('Tunggu perintah selesai.');
     this.busy.add(device.id);
     try {
+      if (!automatic && dto.key === 'plug1') {
+        const latest=await this.devices.findOneByOrFail({id:device.id});
+        if(latest.irrigationAutomation) await this.devices.update(device.id,{
+          irrigationAutomation:{...latest.irrigationAutomation,enabled:false},
+          irrigationState:{stopPending:dto.action==='OFF',message:'Kontrol manual digunakan. Jadwal otomatis nonaktif.'},
+        });
+      }
+      if (device.growingMedium === 'soil' && dto.action === 'ON' && !['plug1','valve'].includes(dto.key)) throw new BadRequestException('Media tanah hanya menggunakan pompa utama dan smart valve.');
       if (dto.action === 'ON' && !(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Integrasi Home Assistant sedang dimatikan.');
       const config = device.accessories || defaultAccessories();
       const entity = dto.key === 'curtain' ? config.curtain?.entity : dto.key === 'valve' ? config.valve.entity : config.plugs[dto.key === 'plug1' ? 0 : 1].entity;
       if (!entity) throw new BadRequestException('Kontrol ini belum dihubungkan.');
       const before = (await this.request('/states')).find(s => s.entity_id === entity);
       if (!before || !['on', 'off'].includes(before.state)) throw new BadRequestException('Perangkat belum tersedia. Periksa sambungannya.');
+      if(automatic) {
+        const latest=await this.devices.findOneByOrFail({id:device.id});
+        const c=latest.irrigationAutomation;
+        const expectedOn=!!c?.enabled && latest.growingMedium==='soil' && irrigationActive(c) && !latest.irrigationState?.stopPending;
+        if(dto.key!=='plug1' || (!c?.enabled && !latest.irrigationState?.stopPending) || expectedOn!==(dto.action==='ON') ||
+          latest.accessories?.plugs[0]?.entity!==entity) throw new ConflictException('Jadwal atau kontrol pompa berubah.');
+      }
       await this.request(`/services/switch/turn_${dto.action === 'ON' ? 'on' : 'off'}`, { entity_id: entity });
       const result = await this.status(device);
       const state = dto.key === 'curtain' ? result.curtain : dto.key === 'valve' ? result.valve : result.plugs[dto.key === 'plug1' ? 0 : 1];
       if (state.state !== dto.action.toLowerCase()) throw new BadGatewayException('Perintah terkirim, tetapi status belum terkonfirmasi. Perbarui status.');
+      if(!automatic && dto.key==='plug1') {
+        const latest=await this.devices.findOneByOrFail({id:device.id});
+        if(latest.irrigationAutomation) await this.devices.update(device.id,{irrigationState:{stopPending:false,state:state.state!,
+          checkedAt:new Date().toISOString(),message:'Kontrol manual digunakan. Jadwal otomatis nonaktif.'}});
+      }
       return result;
     } finally { this.busy.delete(device.id); }
   }

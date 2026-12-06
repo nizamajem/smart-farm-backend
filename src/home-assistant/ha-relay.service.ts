@@ -217,6 +217,7 @@ export class HaRelayService implements OnModuleDestroy {
     this.manualBusy.add(deviceId);
     try {
       const device = await this.devices.findOneByOrFail({ id: deviceId });
+      if (device.growingMedium === 'soil' && action === 'ON') throw new BadRequestException('Media tanah tidak menggunakan pompa nutrisi atau pH.');
       if(device.automaticNutrients?.enabled) await this.devices.update(deviceId,{automaticNutrients:{...device.automaticNutrients,enabled:false},automaticState:{...device.automaticState,cycles:device.automaticState?.cycles||0,message:'Kontrol manual digunakan. Otomatis dinonaktifkan.'}});
       const channels = relay <= 2 ? [1, 2] : [relay];
       const entities = channels.map(channel => device.haRelays?.[RELAY_KEYS[channel - 1]]);
@@ -281,6 +282,7 @@ export class HaRelayService implements OnModuleDestroy {
     // Only A/B belonging to the same reserved mix may overlap. pH stays exclusive.
     const device = await this.devices.findOneBy({ id: command.deviceId });
     if (!device || device.haRelays?.[RELAY_KEYS[command.relay - 1]] !== entityId) throw new ConflictException('Pemetaan berubah. Muat ulang panel.');
+    if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pompa nutrisi atau pH.');
     const parallelAB = !!mixToken && mix?.token === mixToken && mix.kind === 'mix' && [1, 2].includes(command.relay);
     const otherBusy = () => Object.entries(device.haRelays || {}).some(([key, id]) => this.active.has(id) && !(parallelAB && ['relay1', 'relay2'].includes(key)));
     if (this.stopping || this.saving || otherBusy()) throw new ConflictException('Kanal dosing sedang digunakan');
