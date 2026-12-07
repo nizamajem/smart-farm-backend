@@ -94,6 +94,24 @@ Endpoint (khusus admin):
 
 ## Rilis aplikasi Android (APK)
 
+Unggahan web memakai sesi bertahap: `POST /api/app-releases/uploads`
+dengan `{name, size, notes, mandatory}`, dilanjutkan multipart `file` maksimal
+4 MiB ke `POST /api/app-releases/uploads/:id/chunks?offset=...`, lalu
+`POST /api/app-releases/uploads/:id/finish`. Semua endpoint ini khusus admin
+dan sesi hanya bisa digunakan pembuatnya. Pengiriman ulang bagian yang sama
+dan konfirmasi akhir aman diulang jika respons jaringan hilang. Validasi
+paket, versi, ukuran total, dan hash APK tetap dijalankan pada berkas lengkap.
+
+`DELETE /api/app-releases/uploads/:id` membuang berkas sementara; tidak
+menghapus rilis yang sudah tersimpan. Sesi berada dalam satu proses backend,
+berakhir setelah satu jam tanpa aktivitas atau saat backend restart. Sisa
+berkas dibersihkan saat membuat sesi berikutnya atau saat server mulai.
+Endpoint unggah satu berkas lama tetap tersedia untuk kompatibilitas.
+Perbarui backend dan frontend bersama untuk memakai cara bertahap.
+
+Tes: `npm run build`, lalu
+`node --test scripts/test-release-upload-http.js scripts/test-release-upload-sessions.js`.
+
 Admin mengunggah APK dari menu **Aplikasi** di web; versi terbaru otomatis muncul sebagai tombol
 **Unduh aplikasi Android** di halaman login.
 

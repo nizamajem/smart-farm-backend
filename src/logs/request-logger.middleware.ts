@@ -14,8 +14,8 @@ export function requestLogger(req: Request, res: Response, next: NextFunction) {
   res.json = function (body: unknown) {
     if (res.statusCode >= 400 && body && typeof body === 'object') {
       const message = (body as { message?: unknown }).message;
-      // Only validation/business messages for dosing; never log tokens, request bodies or credentials.
-      if (/^\/api\/devices\/\d+\/nutrients(?:\/|$)/.test(req.originalUrl.split('?')[0])) {
+      // Only validation/business messages; never log tokens, bodies or credentials.
+      if (/^\/api\/(?:devices\/\d+\/nutrients|app-releases)(?:\/|$)/.test(req.originalUrl.split('?')[0])) {
         const parts = Array.isArray(message) ? message.filter(v => typeof v === 'string') : typeof message === 'string' ? [message] : [];
         rejection = parts.join('; ').slice(0, 500) || undefined;
       }
@@ -36,6 +36,16 @@ export function requestLogger(req: Request, res: Response, next: NextFunction) {
       `${req.method} ${url} → ${status} (${ms} ms)${status < 400 ? ' — lambat' : ''}`,
       { ip: c.ip, platform: c.platform, userAgent: c.userAgent, ...(rejection ? { reason: rejection } : {}) },
     );
+  });
+  // Interrupted multipart uploads do not emit "finish". Keep a diagnostic
+  // record without recording file contents, tokens, or request bodies.
+  res.on('close', () => {
+    const url = req.originalUrl.split('?')[0];
+    if (res.writableFinished || !url.startsWith('/api/app-releases')) return;
+    logHub.push('system', 'warn', 'HTTP', `${req.method} ${url} terputus sebelum respons selesai (${Date.now() - start} ms)`, {
+      requestComplete: req.complete,
+      contentLength: req.headers['content-length'],
+    });
   });
   next();
 }

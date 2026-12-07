@@ -7,6 +7,7 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Query,
   Res,
   UploadedFile,
   UseGuards,
@@ -15,7 +16,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { randomUUID } from 'crypto';
 import type { Response } from 'express';
-import { diskStorage } from 'multer';
+import { diskStorage, memoryStorage } from 'multer';
+import { APK_CHUNK_BYTES, ReleaseUploadSessionsService } from './release-upload-sessions.service';
 import { ActivityService } from '../activity/activity.service';
 import { Client, ClientInfo } from '../activity/client-info.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -40,6 +42,7 @@ export class AppReleasesController {
   constructor(
     private readonly releases: AppReleasesService,
     private readonly activity: ActivityService,
+    private readonly uploads: ReleaseUploadSessionsService,
   ) {}
 
   // ---------- publik (halaman login) ----------
@@ -98,6 +101,37 @@ export class AppReleasesController {
       meta: { releaseId: release.id, versionCode: release.versionCode },
     });
     return release;
+  }
+
+  @Post('uploads')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  startUpload(@CurrentUser() user: JwtUser, @Body() body: {name?: unknown; size?: unknown; notes?: unknown; mandatory?: unknown}) {
+    return this.uploads.start(user.sub, body);
+  }
+
+  @Post('uploads/:id/chunks')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  @UseInterceptors(FileInterceptor('file', {storage:memoryStorage(), limits:{fileSize:APK_CHUNK_BYTES, files:1, fields:0}}))
+  uploadChunk(@CurrentUser() user: JwtUser, @Param('id') id: string, @Query('offset') offset: string, @UploadedFile() file?: Express.Multer.File) {
+    return this.uploads.chunk(user.sub, id, offset == null ? NaN : Number(offset), file?.buffer);
+  }
+
+  @Post('uploads/:id/finish')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  async finishUpload(@CurrentUser() user: JwtUser, @Param('id') id: string, @Client() client: ClientInfo) {
+    const release = await this.uploads.finish(user.sub, id);
+    await this.activity.action(user.sub, 'release.upload', `Mengunggah aplikasi Android versi ${release.version}`, {client, meta:{releaseId:release.id,versionCode:release.versionCode}});
+    return release;
+  }
+
+  @Delete('uploads/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  cancelUpload(@CurrentUser() user: JwtUser, @Param('id') id: string) {
+    return this.uploads.cancel(user.sub, id);
   }
 
   @Delete(':id')
