@@ -156,7 +156,9 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
       if (!dto.newWater && dto.mode !== 'correction') throw new BadRequestException('Konfirmasi air belum diberi AB mix');
       if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi atau pH.');
       if (automatic && !device.automaticNutrients?.enabled) throw new ConflictException('Otomatis sudah dinonaktifkan.');
-      const plan = automatic ? { aSeconds: 1, bSeconds: 1, aMl: undefined, bMl: undefined,
+      const abSeconds = device.automaticNutrients?.abRunSeconds ?? 1;
+      if (automatic && (!Number.isInteger(abSeconds) || abSeconds < 1 || abSeconds > 60)) throw new BadRequestException('Lama A+B sekali jalan harus 1 sampai 60 detik.');
+      const plan = automatic ? { aSeconds: abSeconds, bSeconds: abSeconds, aMl: undefined, bMl: undefined,
         ready: !!device.haRelays?.relay1 && !!device.haRelays?.relay2,
         issues: ['Hubungkan relay A dan B di Pengaturan alat.'], calibrationKey: '' } : this.plan(device, dto.liters);
       if (!automatic && dto.calibrationKey !== plan.calibrationKey) throw new ConflictException('Kalibrasi berubah. Hitung ulang takaran.');

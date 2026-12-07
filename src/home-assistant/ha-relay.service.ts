@@ -22,16 +22,20 @@ export class HaRelayService implements OnModuleDestroy {
   private stopping = false;
   private readonly mcbBusy = new Set<number>();
   private readonly manualBusy = new Set<number>();
-  private readonly mixes = new Map<number, { token: symbol; cancelled: boolean; kind: 'mix' | 'ph' }>();
+  private readonly mixes = new Map<number, { token: symbol; cancelled: boolean; kind: 'mix' | 'ph'; released: Promise<void>; release: () => void }>();
+  private readonly manualVersion = new Map<number,number>();
+  private readonly manualPending = new Map<number,Set<Promise<void>>>();
 
   reserveMix(id: number, kind: 'mix' | 'ph' = 'mix') {
     if (this.saving || this.stopping || this.mixes.has(id) || this.manualBusy.has(id)) throw new ConflictException('Kontrol panel sedang digunakan');
     const token = Symbol('mix');
-    this.mixes.set(id, { token, cancelled: false, kind });
+    let release!: () => void;
+    const released = new Promise<void>(resolve=>{release=resolve;});
+    this.mixes.set(id, { token, cancelled: false, kind, released, release });
     return token;
   }
   mixCancelled(id: number, token: symbol) { return this.mixes.get(id)?.token !== token || !!this.mixes.get(id)?.cancelled; }
-  releaseMix(id: number, token: symbol) { if (this.mixes.get(id)?.token === token) this.mixes.delete(id); }
+  releaseMix(id: number, token: symbol) { const mix=this.mixes.get(id);if(mix?.token===token){this.mixes.delete(id);mix.release();} }
   async cancelMix(device: Device, kind?: 'mix' | 'ph') {
     const mix = this.mixes.get(device.id);
     if (mix) mix.cancelled = true;
@@ -212,29 +216,61 @@ export class HaRelayService implements OnModuleDestroy {
   /** Persistent manual switches are separate from calibrated timed dosing. */
   async manualSwitch(deviceId: number, relay: number, action: 'ON' | 'OFF') {
     if (![1, 2, 3, 4].includes(relay) || !['ON', 'OFF'].includes(action)) throw new BadRequestException('Relay atau aksi tidak valid');
-    if (this.manualBusy.has(deviceId) || this.saving || this.stopping) throw new ConflictException('Kontrol panel sedang digunakan');
-    if (action === 'ON' && this.mixes.has(deviceId)) throw new ConflictException('Tunggu dosing selesai');
+    if (action==='ON' && (this.manualBusy.has(deviceId) || this.saving || this.stopping)) throw new ConflictException('Kontrol panel sedang digunakan');
+    const version=(this.manualVersion.get(deviceId)||0)+1;
+    this.manualVersion.set(deviceId,version);
+    const pending=this.manualPending.get(deviceId)||new Set<Promise<void>>();
+    const previous=[...pending];
+    let finish!:()=>void;
+    const finished=new Promise<void>(resolve=>{finish=resolve;});
+    pending.add(finished);this.manualPending.set(deviceId,pending);
     this.manualBusy.add(deviceId);
     try {
       const device = await this.devices.findOneByOrFail({ id: deviceId });
       if (device.growingMedium === 'soil' && action === 'ON') throw new BadRequestException('Media tanah tidak menggunakan pompa nutrisi atau pH.');
       if(device.automaticNutrients?.enabled) await this.devices.update(deviceId,{automaticNutrients:{...device.automaticNutrients,enabled:false},automaticState:{...device.automaticState,cycles:device.automaticState?.cycles||0,message:'Kontrol manual digunakan. Otomatis dinonaktifkan.'}});
+      // Cancel automatic/timed jobs and await their final OFF before handing over.
+      const job=this.mixes.get(deviceId);
+      const active=Object.values(device.haRelays||{}).map(id=>this.active.get(id)).filter((v):v is NonNullable<typeof v>=>!!v);
       const channels = relay <= 2 ? [1, 2] : [relay];
       const entities = channels.map(channel => device.haRelays?.[RELAY_KEYS[channel - 1]]);
+      if(action==='OFF') {
+        if(job)job.cancelled=true;
+        active.forEach(v=>v.cancel());
+        // Send OFF immediately, then repeat after older requests have settled.
+        await Promise.allSettled(entities.filter((id):id is string=>!!id&&validEntity(id)).map(id=>this.turnOff(id)));
+      }
+      if(job || active.length) {
+        const stopped=await Promise.allSettled([this.cancelMix(device,'mix'),this.cancelMix(device,'ph')]);
+        await Promise.allSettled(active.map(v=>v.finished));
+        if(job)await job.released;
+        const failed=stopped.find((r):r is PromiseRejectedResult=>r.status==='rejected');
+        if(failed && action==='ON')throw failed.reason;
+      }
+      if(action==='OFF')await Promise.allSettled(previous);
       if (action === 'ON') {
         if (entities.some(entity => !entity || !validEntity(entity))) throw new BadRequestException('Relay belum terhubung ke Home Assistant');
         if (!(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Integrasi Home Assistant sedang dimatikan');
-        if (Object.values(device.haRelays || {}).some(id => this.active.has(id)) || this.mixes.has(deviceId)) throw new ConflictException('Tunggu dosing selesai');
+        if(this.manualVersion.get(deviceId)!==version)throw new ConflictException('Perintah dibatalkan oleh kontrol manual terbaru.');
+        // Hand over directly without running opposed pH pumps or an old A/B group.
+        const others=RELAY_KEYS.filter((_,i)=>!channels.includes(i+1)).map(key=>device.haRelays?.[key]).filter((id):id is string=>!!id);
+        await Promise.all(others.map(id=>this.turnOff(id)));
+        if(others.length) {
+          const snapshot=await this.status(device);
+          if(others.some(id=>snapshot.find(s=>s.entityId===id)?.state!=='off'))throw new ConflictException('Pompa sebelumnya belum terkonfirmasi mati.');
+        }
+        if(this.manualVersion.get(deviceId)!==version)throw new ConflictException('Perintah dibatalkan oleh kontrol manual terbaru.');
         const results = await Promise.allSettled(entities.map(entity => this.set(entity!, true)));
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-        if (failed) {
+        if (failed || this.manualVersion.get(deviceId)!==version) {
           await Promise.allSettled(entities.filter((entity): entity is string => !!entity).map(entity => this.turnOff(entity)));
-          throw failed.reason;
+          if(failed)throw failed.reason;
+          throw new ConflictException('Perintah dibatalkan oleh kontrol manual terbaru.');
         }
         const states = await this.status(device);
         if (channels.some(channel => states.find(state => state.relay === channel)?.state !== 'on')) {
           await Promise.allSettled(entities.filter((entity): entity is string => !!entity).map(entity => this.turnOff(entity)));
-          throw new ConflictException('Kedua relay belum terkonfirmasi menyala; A/B dihentikan');
+          throw new ConflictException(channels.length===2?'Kedua relay belum terkonfirmasi menyala; A/B dihentikan':'Pompa pH belum terkonfirmasi menyala.');
         }
         return states;
       } else {
@@ -245,8 +281,13 @@ export class HaRelayService implements OnModuleDestroy {
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (failed) throw failed.reason;
       }
-      return this.status(device);
-    } finally { this.manualBusy.delete(deviceId); }
+      const result=await this.status(device);
+      if(channels.some(channel=>result.find(s=>s.relay===channel)?.entityId && result.find(s=>s.relay===channel)?.state!=='off'))throw new ConflictException('Pompa belum terkonfirmasi mati.');
+      return result;
+    } finally {
+      pending.delete(finished);finish();
+      if(!pending.size){this.manualPending.delete(deviceId);this.manualBusy.delete(deviceId);}
+    }
   }
 
   private async set(entityId: string, on: boolean) {
@@ -277,6 +318,7 @@ export class HaRelayService implements OnModuleDestroy {
     if (mix && (mix.token !== mixToken || mix.cancelled)) throw new ConflictException('Campuran sedang berjalan atau dihentikan');
     if (mixToken && !mix) throw new ConflictException('Sesi campuran berakhir');
     if (this.stopping || this.saving) throw new ConflictException('Relay belum siap menerima uji');
+    if (this.manualBusy.has(command.deviceId)) throw new ConflictException('Kontrol manual sedang mengambil alih panel.');
     if (!(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Integrasi Home Assistant sedang dimatikan');
     if (this.active.has(entityId)) throw new ConflictException('Relay ini sedang diuji. Tunggu selesai atau kirim Matikan.');
     // Only A/B belonging to the same reserved mix may overlap. pH stays exclusive.

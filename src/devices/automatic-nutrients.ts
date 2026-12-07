@@ -24,6 +24,7 @@ export class AutomaticNutrientsDto extends NutrientRange {
   @IsOptional() @IsNumber() @Min(0.0001) @Max(10000) ppmTolerance: number;
   @IsOptional() @IsNumber() @Min(0.0001) @Max(14) phTolerance: number;
   @IsNumber() @Min(0.01) @Max(1000000) abDoseLiters: number;
+  @IsOptional() @IsInt() @Min(1) @Max(60) abRunSeconds?: number;
   @IsNumber() @Min(0.001) @Max(1000000) phDoseMl: number;
   @IsInt() @Min(60) @Max(3600) settleSeconds: number;
   @IsInt() @Min(1) @Max(100) maxCycles: number;

@@ -53,7 +53,8 @@ test('persistent manual relay switches, shared ownership-filtered history and re
       await assert.rejects(relays.saveMapping(a.id, mapping), /Matikan relay/);
       await relays.manualSwitch(a.id, 1, 'OFF');
       assert.equal(states.get(mapping.relay1), 'off');
-      assert.deepEqual(calls.map(c => c.on), [true, true, false, false]);
+      assert.deepEqual(calls.filter(c=>['switch.a','switch.b'].includes(c.id)&&c.on).map(c=>c.id).sort(),['switch.a','switch.b']);
+      assert.ok([...states.values()].every(state=>state==='off'));
     });
     await t.test('manual A/B failure turns both OFF and never reports partial success', async () => {
       failBOn = true;
@@ -70,10 +71,13 @@ test('persistent manual relay switches, shared ownership-filtered history and re
     });
     await t.test('dosing and manual operations cannot race; OFF remains available', async () => {
       const token = relays.reserveMix(a.id);
-      await assert.rejects(relays.manualSwitch(a.id, 2, 'ON'));
-      await relays.manualSwitch(a.id, 1, 'OFF');
+      const takeover=relays.manualSwitch(a.id,2,'ON');
+      for(let i=0;i<100&&!relays.mixCancelled(a.id,token);i++)await new Promise(resolve=>setTimeout(resolve,5));
       assert.equal(relays.mixCancelled(a.id, token), true);
       relays.releaseMix(a.id, token);
+      await takeover;
+      assert.equal(states.get('switch.a'),'on');assert.equal(states.get('switch.b'),'on');
+      await relays.manualSwitch(a.id,1,'OFF');
       enabled = false;
       await assert.rejects(relays.manualSwitch(a.id, 2, 'ON'));
       await relays.manualSwitch(a.id, 2, 'OFF'); enabled = true;

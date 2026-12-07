@@ -11,8 +11,8 @@ Pompa A, Pompa B, pH Up, dan pH Down. Status dibaca dari perangkat setiap
 2 detik; koneksi gagal mengosongkan status menjadi belum terkonfirmasi.
 Tidak ada persentase proses atau volume hasil yang diasumsikan.
 
-Dalam mode manual, **Mulai Campur Manual** menggunakan sakelar A+B bersama
-tanpa resep atau kalibrasi. Pompa tetap ON sampai **Hentikan Pencampuran**
+Dalam mode manual, **Mulai A+B** menggunakan sakelar A+B bersama
+tanpa resep atau kalibrasi. Pompa tetap ON sampai **Hentikan**
 ditekan. Menyimpan target saja tidak menjalankan pompa. Hentikan mencoba
 mematikan kedua kelompok (A/B dan pH) dan menonaktifkan otomatis, termasuk
 saat status perangkat belum tersedia. Kegagalan konfirmasi OFF ditampilkan
@@ -20,10 +20,36 @@ sebagai kesalahan, bukan keberhasilan. Untuk mengaktifkan otomatis setelah
 manual, hentikan pompa manual terlebih dahulu. Fitur ini tidak ditampilkan
 pada greenhouse media tanah.
 
+Mulai manual tidak memvalidasi atau menyimpan formulir target pH/PPM.
+Penolakan perintah manual 400/409/422 ditampilkan di bagian proses dengan alasan
+kontrol yang sesuai (relay belum terhubung, status belum terkonfirmasi, atau
+kontrol sedang dipakai). Pesan ini tidak memunculkan popup generik Periksa isian.
+Validasi pengaturan target tetap berlaku saat Simpan Pengaturan/otomatis.
+
+Kontrol pH Up/Down dan A+B di Perangkat Kontrol mengambil alih proses otomatis.
+Backend membatalkan dosis yang sedang berjalan, menunggu OFF akhir dari job
+lama, lalu mengaktifkan kelompok manual yang dipilih. Kelompok lainnya dimatikan
+sebelum ON, sehingga pH Up/Down tidak menyala bersamaan. Kontrol ini tidak
+memerlukan target, sensor, resep, atau kalibrasi; pemetaan relay dan komunikasi
+perangkat tetap diperlukan. Sakelar manual bisa dicoba saat status cache belum
+tersedia. Tombol Matikan selalu tersedia, termasuk saat ON masih diproses.
+Perintah OFF dikirim segera dan diulangi setelah permintaan lama selesai,
+agar hasil ON lama tidak menyalakan pompa kembali. Kesalahan ditampilkan inline.
+
+Tes pengambilalihan: `node --test scripts/test-manual-takeover.js
+scripts/test-mobile-panel.js` dan `flutter test test/farm_overview_test.dart`.
+
 Otomatis tidak membutuhkan resep atau kalibrasi. Setiap koreksi menjalankan
-A dan B bersama selama 1 detik, atau satu pompa pH selama 1 detik. Backend
+A dan B bersama dengan durasi yang sama (bawaan 1 detik, bisa diatur
+1-60 detik lewat Lama A+B sekali jalan), atau satu pompa pH selama 1 detik. Backend
 kemudian menunggu 60 detik dan bacaan baru sebelum menambahkan lagi. Volume
 ml/liter tidak diasumsikan dan tidak dicatat sebagai hasil pengukuran.
+Durasi A+B tersimpan sebagai `abRunSeconds`; klien lama yang tidak mengirim
+field ini mempertahankan durasi yang sudah disimpan. Tidak diperlukan migration
+karena field berada dalam JSON otomatis. Lama pompa adalah waktu penambahan
+larutan, bukan target liter air tandon. Tanpa debit terukur, tidak ada konversi
+atau klaim jumlah ml/liter per siklus.
+
 Data HST lama, tanggal tanam, serta tahap HST diabaikan oleh kontrol otomatis.
 Kalibrasi dan resep manual lama tetap kompatibel dengan endpoint dosis manual.
 

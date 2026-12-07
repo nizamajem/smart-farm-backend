@@ -13,7 +13,7 @@ const config={enabled:true,ppmEnabled:true,phEnabled:true,targetPpm:800,targetPh
 
 test('automatic DTO and HST boundaries validate',async()=>{
  assert.equal((await validate(plainToInstance(AutomaticNutrientsDto,config))).length,0);
- for(const invalid of [{settleSeconds:0},{maxCycles:0},{phDoseMl:-1},{stages:[{fromDay:0,toDay:7,targetPpm:0,targetPh:6}]}]) assert.ok((await validate(plainToInstance(AutomaticNutrientsDto,{...config,...invalid}))).length);
+ for(const invalid of [{settleSeconds:0},{maxCycles:0},{phDoseMl:-1},{abRunSeconds:0},{abRunSeconds:61},{abRunSeconds:1.5},{stages:[{fromDay:0,toDay:7,targetPpm:0,targetPh:6}]}]) assert.ok((await validate(plainToInstance(AutomaticNutrientsDto,{...config,...invalid}))).length);
  assert.equal(plantAge('2026-11-01',new Date('2026-11-07T15:59:59Z')),6);
  assert.equal(plantAge('2026-11-01',new Date('2026-11-07T16:00:00Z')),7);
 });
@@ -145,6 +145,14 @@ test('real automatic dosing runs timed A/B and pH pulses without recipe or calib
    const ph=await finished('lastPhDose');
    assert.deepEqual(dispatched.at(-1),{relay:3,durationMs:1000});assert.equal(ph.ml,undefined);
    assert.equal((await devices.findOneByOrFail({id:d.id})).dosingPumps,null,'no invented calibration is persisted');
+   await service.save(d.id,{...config,abRunSeconds:5});
+   await sample(700,6);await service.tick();
+   const longer=await finished('lastMix');
+   assert.equal(longer.aSeconds,5);assert.equal(longer.bSeconds,5);
+   assert.deepEqual(dispatched.slice(-2).sort((a,b)=>a.relay-b.relay),[{relay:1,durationMs:5000},{relay:2,durationMs:5000}]);
+   await service.save(d.id,config);
+   assert.equal((await devices.findOneByOrFail({id:d.id})).automaticNutrients.abRunSeconds,5,'older clients preserve configured A/B duration');
+   await assert.rejects(service.save(d.id,{...config,abRunSeconds:0}),/1 sampai 60/);
    await nutrients.stop(d.id,true);await nutrients.stopPh(d.id,true);
    assert.equal((await devices.findOneByOrFail({id:d.id})).automaticNutrients.enabled,true,'internal pauses retain the farmer preference');
    await service.save(d.id,{...config,enabled:false});

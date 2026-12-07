@@ -25,7 +25,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
   onModuleDestroy() { this.stopping = true; clearInterval(this.timer); }
   status(d: Device) {
     const c = d.automaticNutrients;
-    return {config:c?{...c,...nutrientRange(c),stages:[],plantedOn:undefined,fromDay:undefined,toDay:undefined}:null,
+    return {config:c?{...c,abRunSeconds:c.abRunSeconds??1,...nutrientRange(c),stages:[],plantedOn:undefined,fromDay:undefined,toDay:undefined}:null,
       state:d.automaticState,hst:null,targets:c?nutrientRange(c):null,history:[]};
   }
   async save(id:number, config:AutomaticNutrientsDto) {
@@ -35,12 +35,14 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
       const d = await this.devices.findOneByOrFail({id});
       if (d.growingMedium === 'soil' && config.enabled) throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi.');
       const range=nutrientRange(config);
+      const abRunSeconds=config.abRunSeconds ?? d.automaticNutrients?.abRunSeconds ?? 1;
+      if(!Number.isInteger(abRunSeconds) || abRunSeconds<1 || abRunSeconds>60) throw new BadRequestException('Lama A+B sekali jalan harus 1 sampai 60 detik.');
       for(const c of [config]) {
         if ((c.ppmMin==null)!==(c.ppmMax==null) || (c.phMin==null)!==(c.phMax==null)) throw new BadRequestException('Isi kedua batas min dan maks.');
         const r=nutrientRange(c);
         if(!Object.values(r).every(Number.isFinite) || r.ppmMin<1 || r.ppmMax>10000 || r.ppmMin>=r.ppmMax || r.phMin<=0 || r.phMax>=14 || r.phMin>=r.phMax) throw new BadRequestException('Batas minimum harus lebih kecil daripada maksimum.');
       }
-      config={...config,...range,plantedOn:undefined,fromDay:undefined,toDay:undefined,
+      config={...config,...range,abRunSeconds,plantedOn:undefined,fromDay:undefined,toDay:undefined,
         targetPpm:(range.ppmMin+range.ppmMax)/2,targetPh:(range.phMin+range.phMax)/2,
         ppmTolerance:(range.ppmMax-range.ppmMin)/2,phTolerance:(range.phMax-range.phMin)/2};
       const stages: [] = [];
