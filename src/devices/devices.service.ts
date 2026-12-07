@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
-import { LessThan, Repository } from 'typeorm';
+import { LessThan, Repository, SelectQueryBuilder } from 'typeorm';
 import { ActivityService } from '../activity/activity.service';
 import { ClientInfo } from '../activity/client-info.decorator';
 import { JwtUser } from '../auth/jwt-auth.guard';
@@ -90,6 +90,17 @@ export class DevicesService {
     return { ok: true };
   }
 
+  private historyIntervals(builder: SelectQueryBuilder<SensorReading>, query: ReadingsQueryDto) {
+    if (query.intervalMinutes !== 15) return;
+    // Select the last real reading per quarter-hour BEFORE pagination. Keep raw
+    // telemetry intact for live charts and automation; never invent missing data.
+    const ranked = builder.clone().select('reading.id', 'id').addSelect(
+      `ROW_NUMBER() OVER (PARTITION BY reading.deviceId, CAST(strftime('%s', reading.createdAt) AS INTEGER) / 900 ORDER BY reading.createdAt DESC, reading.id DESC)`,
+      'position',
+    );
+    builder.andWhere(`reading.id IN (SELECT id FROM (${ranked.getQuery()}) WHERE position = 1)`);
+  }
+
   async readingsFor(user: JwtUser, id: number, limit = 48, query: ReadingsQueryDto = {}) {
     await this.getOwned(user, id);
     if (query.from && query.to && Date.parse(query.from) >= Date.parse(query.to)) {
@@ -99,6 +110,7 @@ export class DevicesService {
       .where('reading.deviceId = :id', { id });
     if (query.from) builder.andWhere('reading.createdAt >= :from', { from: new Date(query.from) });
     if (query.to) builder.andWhere('reading.createdAt < :to', { to: new Date(query.to) });
+    this.historyIntervals(builder, query);
     const rows = await builder.orderBy('reading.createdAt', 'DESC')
       .addOrderBy('reading.id', 'DESC').skip(query.offset ?? 0).take(limit).getMany();
     return rows.reverse();
@@ -110,6 +122,7 @@ export class DevicesService {
     if (user.role !== 'admin') builder.where('device.ownerId = :owner', { owner: user.sub });
     if (query.from) builder.andWhere('reading.createdAt >= :from', { from: new Date(query.from) });
     if (query.to) builder.andWhere('reading.createdAt < :to', { to: new Date(query.to) });
+    this.historyIntervals(builder, query);
     const rows = await builder.orderBy('reading.createdAt', 'DESC').addOrderBy('reading.id', 'DESC').skip(query.offset ?? 0).take(query.limit ?? 200).getMany();
     return rows.reverse().map(({ device, ...reading }) => ({ ...reading, deviceName: device.name }));
   }

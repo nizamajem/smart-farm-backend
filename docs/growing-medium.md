@@ -17,6 +17,12 @@ Pengisian dan penyiraman memakai sakelar manual yang statusnya dikonfirmasi;
 jadwal penyiraman tersedia melalui **Atur Penyiraman Otomatis**. Smart valve
 tetap dikendalikan terpisah untuk mengisi tandon. Lihat `irrigation.md`.
 
+Level Air Tandon berada langsung di bawah Kondisi Air. Kartu ikon dan persentase
+berjajar horizontal dengan ukuran yang sama seperti kartu kondisi air. Hidroponik
+menampilkan Utama, Larutan A, dan Larutan B; tanah hanya Utama. Bacaan yang belum
+terkonfirmasi ditampilkan `--`, tanpa menganggapnya 0%. Tidak perlu membuka
+halaman terpisah untuk melihat persentase.
+
 API admin: `PATCH /devices/:id/growing-medium` dengan
 `{"growingMedium":"soil"}` (prefix produksi `/api`). Pengguna biasa ditolak.
 Pemilihan tanah menonaktifkan otomatis nutrisi dan mengirim OFF untuk pemetaan

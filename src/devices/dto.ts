@@ -74,6 +74,13 @@ export class CreateCommandDto {
 
 export class ReadingsQueryDto {
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(15)
+  @Max(15)
+  intervalMinutes?: number;
+
+  @IsOptional()
   @IsISO8601({ strict: true })
   from?: string;
 

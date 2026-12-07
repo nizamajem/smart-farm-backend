@@ -31,6 +31,28 @@ test('reading history: ownership, local-day boundaries, paging and legacy orderi
     assert.deepEqual(legacy.map(r => r.tds), [702, 703]);
     await assert.rejects(service.readingsFor({ sub: owner.id + 1, role: 'user' }, device.id, 200, { from, to }), /tidak ditemukan/i);
     await assert.rejects(service.readingsFor(user, device.id, 200, { from: to, to: from }), /Tanggal akhir/);
+
+    // Burst readings collapse before paging, with deterministic timestamp/id ties.
+    for (const [time, tds] of [['08:00:00',800],['08:14:59',814],['08:15:00',815],['08:29:59',829],['08:45:00',845],['08:59:59',859],['08:59:59',860]]) {
+      await readings.save({deviceId:device.id,createdAt:new Date(`2026-10-28T${time}+08:00`),tds});
+    }
+    const quarterRange = {from:'2026-10-28T08:00:00+08:00',to:'2026-10-28T09:00:00+08:00',intervalMinutes:15};
+    const quarters = await service.readingsFor(user,device.id,200,quarterRange);
+    assert.deepEqual(quarters.map(r=>r.tds),[814,829,860]);
+    assert.equal(quarters[0].createdAt.toISOString(),'2026-10-28T00:14:59.000Z');
+    assert.deepEqual((await service.readingsFor(user,device.id,2,quarterRange)).map(r=>r.tds),[829,860]);
+    assert.deepEqual((await service.readingsFor(user,device.id,2,{...quarterRange,offset:2})).map(r=>r.tds),[814]);
+    assert.equal((await service.readingsFor(user,device.id,200,{...quarterRange,intervalMinutes:undefined})).length,7,'raw telemetry is preserved');
+    const otherDevice = await db.getRepository(Device).save({name:'Second tank',ownerId:owner.id,apiKey:'second-history',relayLabels:[]});
+    const privateOwner = await db.getRepository(User).save({name:'Private',email:'private-history@example.invalid',passwordHash:'test',role:'user'});
+    const privateDevice = await db.getRepository(Device).save({name:'Private',ownerId:privateOwner.id,apiKey:'private-history',relayLabels:[]});
+    await readings.save({deviceId:otherDevice.id,createdAt:new Date('2026-10-28T08:14:59+08:00'),tds:900});
+    await readings.save({deviceId:privateDevice.id,createdAt:new Date('2026-10-28T08:14:59+08:00'),tds:999});
+    const global = await service.allReadingsFor(user,quarterRange);
+    assert.equal(global.length,4);
+    assert.ok(global.some(r=>r.deviceId===otherDevice.id));
+    assert.ok(global.every(r=>r.deviceId!==privateDevice.id && !('device' in r)));
+    assert.deepEqual((await service.allReadingsFor(user,{...quarterRange,limit:2,offset:2})).map(r=>r.tds).sort(),[814,900]);
   } finally {
     await db.destroy();
   }

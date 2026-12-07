@@ -34,6 +34,22 @@ Device key demo: `demo-greenhouse-key`.
 
 Relay ON dibatasi maks. 3000 ms; perintah yang tidak diambil dalam 30 detik ditandai `expired`.
 
+## Riwayat sensor
+
+`GET /api/devices/:id/readings` dan `GET /api/devices/readings/history`
+menerima `from`, `to`, `offset`, `limit`, serta opsi `intervalMinutes=15`.
+Opsi ini mengambil bacaan terakhir yang benar-benar diterima pada setiap
+interval 15 menit, per perangkat, sebelum pagination. Waktu asli tetap
+dikembalikan; interval tanpa data tidak dibuatkan nilai pengganti.
+
+Mobile dan web menampilkan blok jam (misalnya 09:00–09:59) dengan rincian
+09:00, 09:15, 09:30, dan 09:45 yang berurutan. Nilai pada kartu ringkasan
+adalah bacaan terakhir dalam jam tersebut, bukan rata-rata. Data mentah tetap
+disimpan untuk monitoring langsung dan otomatisasi. Tidak perlu migrasi baru.
+Backend perlu diperbarui bersama aplikasi agar parameter ini diterima.
+
+Validasi: `npm run build && node --test scripts/test-reading-history.js`.
+
 ## Migrasi database
 
 Skema dikelola TypeORM migration (bukan `synchronize`). Migration yang belum jalan dieksekusi otomatis saat app start.
