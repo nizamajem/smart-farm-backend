@@ -199,8 +199,10 @@ export class HaRelayService implements OnModuleDestroy {
   async executeMcb(deviceId: number, action: 'ON' | 'OFF', automatic = false) {
     if (this.saving || this.stopping || this.mcbBusy.has(deviceId)) throw new ConflictException('MCB sedang menerima perintah');
     this.mcbBusy.add(deviceId);
+    let entity: string | null | undefined;
     try {
       const device = await this.devices.findOneBy({ id: deviceId });
+      entity = device?.haMcbEntity;
       if (!device?.haMcbEntity) throw new BadRequestException('Smart MCB belum dipetakan');
       if (automatic && !device.blowerAutomation?.enabled) throw new ConflictException('Mode otomatis blower sudah dinonaktifkan.');
       if (!automatic && device.blowerAutomation?.enabled) await this.devices.update(deviceId, {
@@ -211,7 +213,11 @@ export class HaRelayService implements OnModuleDestroy {
       await this.set(device.haMcbEntity, action === 'ON');
       const result = await this.mcbStatus(device);
       if (result.state !== action.toLowerCase()) throw new BadGatewayException('Status ON/OFF blower belum terkonfirmasi. Perbarui status.');
+      logHub.push('ha','info','Perintah Blower',`${device.name} (#${deviceId}): ${action} terkonfirmasi`,{deviceId,deviceName:device.name,entity,action,automatic,confirmed:result.state});
       return result;
+    } catch(error) {
+      logHub.push('ha','error','Perintah Blower',`Panel #${deviceId}: ${action} gagal`,{deviceId,entity,action,automatic,reason:(error as Error).message});
+      throw error;
     } finally { this.mcbBusy.delete(deviceId); }
   }
 

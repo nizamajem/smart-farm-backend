@@ -4,3 +4,5 @@ dist/
 *.sqlite
 backups/
 releases/
+automation-logs.json
+automation-logs.json.tmp

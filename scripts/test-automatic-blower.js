@@ -12,6 +12,7 @@ const {DevicesService}=require('../dist/devices/devices.service');
 const {AutomaticBlowerService,BlowerAutomationDto,isBlowerScheduleActive}=require('../dist/devices/automatic-blower.service');
 const {AutomaticBlowerController}=require('../dist/devices/automatic-blower.controller');
 const {HaRelayService}=require('../dist/home-assistant/ha-relay.service');
+const {logHub}=require('../dist/logs/log-hub');
 
 test('daily window uses the chosen timezone, exact boundaries and overnight ranges',()=>{
  const schedule={start:'10:00',end:'14:00',timeZone:'Asia/Makassar'};
@@ -78,8 +79,8 @@ test('blower saves without live prerequisites and retries faults while following
    await relays.executeMcb(d.id,'OFF');assert.equal(state,'off');assert.equal((await latest()).blowerAutomation.enabled,false);
    const manualCount=calls.length;await service.tick();assert.equal(calls.length,manualCount,'manual override is never undone');
    age=130000;await service.save(d.id,config);await service.tick();
-   assert.equal((await latest()).blowerAutomation.enabled,true,'old temperature reports do not block automatic');
-   assert.equal(state,'on');
+   assert.equal((await latest()).blowerAutomation.enabled,true,'old temperature preserves mode while waiting for fresh samples');
+   assert.equal(state,'off','stale temperature must not start blower');
    await relays.executeMcb(d.id,'OFF');
    age=0;unit='F';await service.save(d.id,config);await service.tick();
    assert.equal((await latest()).blowerAutomation.enabled,true,'invalid units do not disable saved mode');
@@ -158,6 +159,9 @@ test('blower saves without live prerequisites and retries faults while following
      await relays.executeMcb(d.id,'OFF');
      await service.tick();assert.equal(state,'off','manual override still wins with schedule');
    } finally {Date.now=oldNow;}
+   const events=logHub.read('ha',0,2000);
+   assert.ok(events.some(e=>e.context==='Otomatis Blower' && e.level==='error' && e.data.deviceId===d.id && e.data.reason));
+   assert.ok(events.some(e=>e.context==='Perintah Blower' && e.data.confirmed==='on' && e.data.automatic===true));
  }finally{
    service.onModuleDestroy();await db.destroy();global.fetch=oldFetch;
    oldBase===undefined?delete process.env.HA_BASE_URL:process.env.HA_BASE_URL=oldBase;

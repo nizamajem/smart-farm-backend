@@ -4,12 +4,14 @@ import { Repository } from 'typeorm';
 import { Device } from './device.entity';
 import { PanelAccessoriesService } from './panel-accessories.service';
 import { defaultIrrigation, IrrigationConfig, irrigationActive } from './irrigation';
+import { automationLog } from '../logs/automation-log';
 
 @Injectable()
 export class IrrigationService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private stopping=false;
   private locks=new Set<number>();
+  private failures=new Set<number>();
   constructor(@InjectRepository(Device) private devices:Repository<Device>, private accessories:PanelAccessoriesService) {}
   onModuleInit() {
     this.timer=setInterval(()=>{void this.tick().catch(()=>{});},5000);
@@ -41,6 +43,7 @@ export class IrrigationService implements OnModuleInit, OnModuleDestroy {
       const stopPending=!!d.irrigationState?.stopPending || !!d.irrigationAutomation?.enabled && !c.enabled;
       await this.devices.update(id,{irrigationAutomation:{...c,sessions:c.sessions.map(s=>({...s}))},irrigationState:{stopPending,
         message:c.enabled?'Otomatis aktif. Mengikuti jadwal penyiraman.':stopPending?'Menunggu konfirmasi pompa mati.':'Penyiraman otomatis nonaktif.'}});
+      automationLog('Penyiraman',d,'settings',{config:c,stopPending,entity:d.accessories?.plugs[0]?.entity});
       return this.status(await this.devices.findOneByOrFail({id}));
     } finally {this.locks.delete(id);}
   }
@@ -59,12 +62,16 @@ export class IrrigationService implements OnModuleInit, OnModuleDestroy {
         if(this.stopping)return;
         if(pump.state!==(on?'on':'off')) {
           await this.accessories.command(d,{key:'plug1',action:on?'ON':'OFF'},true);
+          automationLog('Penyiraman',d,'done',{action:on?'ON':'OFF',config:c,entity:d.accessories?.plugs[0]?.entity});
         }
+        if(this.failures.delete(d.id))automationLog('Penyiraman',d,'recovered',{state:on?'on':'off'});
         const latest=await this.devices.findOneByOrFail({id:d.id});
         if(JSON.stringify(latest.irrigationAutomation)!==JSON.stringify(c))continue;
         await this.devices.update(d.id,{irrigationState:{state:on?'on':'off',stopPending:false,checkedAt:new Date().toISOString(),
           message:on?'Sedang menyiram. Pompa berhenti saat jadwal selesai.':c?.enabled?'Menunggu jadwal penyiraman berikutnya.':'Penyiraman otomatis nonaktif. Pompa mati.'}});
       } catch(error) {
+        this.failures.add(initial.id);
+        automationLog('Penyiraman',initial,'failed',{reason:(error as Error).message,config:initial.irrigationAutomation,stopPending:initial.irrigationState?.stopPending,entity:initial.accessories?.plugs[0]?.entity});
         await this.devices.update(initial.id,{irrigationState:{...(await this.devices.findOneByOrFail({id:initial.id})).irrigationState,
           message:`${(error as Error).message} Akan dicoba lagi.`,checkedAt:new Date().toISOString()}});
       } finally {this.locks.delete(initial.id);}

@@ -6,6 +6,7 @@ import { Type } from 'class-transformer';
 import { Device } from './device.entity';
 import { SensorReading } from './sensor-reading.entity';
 import { HaRelayService } from '../home-assistant/ha-relay.service';
+import { automationLog } from '../logs/automation-log';
 
 export class BlowerScheduleDto {
   @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) start: string;
@@ -35,6 +36,7 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private stopping = false;
   private readonly locks = new Set<number>();
+  private readonly failures = new Set<number>();
   constructor(@InjectRepository(Device) private devices: Repository<Device>,
     @InjectRepository(SensorReading) private readings: Repository<SensorReading>,
     private relays: HaRelayService) {}
@@ -69,6 +71,7 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
         onTemperature: config.onTemperature, offTemperature: config.offTemperature, schedule}, blowerAutomationState: {
         message: config.enabled ? 'Otomatis aktif. Menunggu pemeriksaan suhu berikutnya.' : 'Mode manual. Anda mengatur ON/OFF blower.',
       }});
+      automationLog('Blower', d, 'settings', {config: {...config, schedule},entity:d.haMcbEntity});
       return this.status(await this.devices.findOneByOrFail({id}));
     } finally { this.locks.delete(id); }
   }
@@ -92,15 +95,17 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
         const s = states.find(s => s.entity_id === id);
         const value = s?.state.trim() ? Number(s.state) : NaN;
         const unit = s?.attributes?.unit_of_measurement;
-        if (Number.isFinite(value) && value>=-40 && value<=80 && (unit==='\u00b0C' || unit==='C')) values.push(value);
+        const reportedAt = Date.parse(s?.last_reported || s?.last_updated || '');
+        const fresh = Number.isFinite(reportedAt) && Date.now()-reportedAt <= 120000 && reportedAt-Date.now() <= 5000;
+        if (fresh && Number.isFinite(value) && value>=-40 && value<=80 && (unit==='\u00b0C' || unit==='C')) values.push(value);
       }
       if (values.length) return values.reduce((a,b)=>a+b,0)/values.length;
     } else {
       const r = await this.readings.findOne({where:{deviceId:d.id},order:{id:'DESC'}});
       // Cached HA rows cannot substitute for a missing live HA mapping.
-      if (r && r.source !== 'ha' && r.temperature != null && Number.isFinite(r.temperature) && r.temperature>=-40 && r.temperature<=80) return r.temperature;
+      if (r && r.source !== 'ha' && r.createdAt && Date.now()-r.createdAt.getTime() <= 120000 && r.createdAt.getTime()-Date.now() <= 5000 && r.temperature != null && Number.isFinite(r.temperature) && r.temperature>=-40 && r.temperature<=80) return r.temperature;
     }
-    throw new BadRequestException('Menunggu bacaan suhu udara.');
+    throw new BadRequestException('Menunggu bacaan suhu udara terbaru (maksimal 2 menit), valid, dan bersatuan Celsius.');
   }
   async tick() {
     if (this.stopping) return;
@@ -120,11 +125,16 @@ export class AutomaticBlowerService implements OnModuleInit, OnModuleDestroy {
         if (this.stopping) continue;
         let confirmed: string = current;
         if (action) confirmed = (await this.relays.executeMcb(d.id, action, true)).state;
+        if (action) automationLog('Blower', d, 'done', {action,confirmed,temperature,entity:d.haMcbEntity,config:c,inSchedule});
+        else if (this.failures.has(d.id)) automationLog('Blower',d,'recovered',{confirmed,temperature,entity:d.haMcbEntity});
+        this.failures.delete(d.id);
         if (!(await this.devices.findOneByOrFail({id:d.id})).blowerAutomation?.enabled) continue;
         await this.devices.update(d.id, {blowerAutomationState: {temperature, checkedAt:new Date().toISOString(),state:confirmed,
           message: !inSchedule ? 'Blower mati. Di luar rentang jam otomatis.' :
             confirmed === 'on' ? 'Blower menyala untuk membantu menurunkan suhu.' : 'Blower mati. Suhu belum melewati batas menyala.'}});
       } catch (error) {
+        this.failures.add(d.id);
+        automationLog('Blower',d,'failed',{reason:(error as Error).message,entity:d.haMcbEntity,config:d.blowerAutomation});
         const latest = await this.devices.findOneByOrFail({id:d.id});
         if (latest.blowerAutomation?.enabled) await this.devices.update(d.id, {
           blowerAutomationState:{message:`Otomatis aktif. ${(error as Error).message} Akan dicoba lagi.`,checkedAt:new Date().toISOString()},

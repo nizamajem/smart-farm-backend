@@ -6,6 +6,7 @@ import { SettingsService } from '../settings/settings.service';
 import { AccessoryCommand, defaultAccessories, defaultTanks, PanelAccessories } from './panel-accessories';
 import type { HaState } from '../home-assistant/home-assistant.service';
 import { irrigationActive } from './irrigation';
+import { logHub } from '../logs/log-hub';
 
 @Injectable()
 export class PanelAccessoriesService {
@@ -110,6 +111,7 @@ export class PanelAccessoriesService {
   async command(device: Device, dto: AccessoryCommand, automatic = false) {
     if (this.saving || this.busy.has(device.id)) throw new ConflictException('Tunggu perintah selesai.');
     this.busy.add(device.id);
+    let entity: string | undefined;
     try {
       if (!automatic && dto.key === 'plug1') {
         const latest=await this.devices.findOneByOrFail({id:device.id});
@@ -121,7 +123,7 @@ export class PanelAccessoriesService {
       if (device.growingMedium === 'soil' && dto.action === 'ON' && !['plug1','valve'].includes(dto.key)) throw new BadRequestException('Media tanah hanya menggunakan pompa utama dan smart valve.');
       if (dto.action === 'ON' && !(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Integrasi Home Assistant sedang dimatikan.');
       const config = device.accessories || defaultAccessories();
-      const entity = dto.key === 'curtain' ? config.curtain?.entity : dto.key === 'valve' ? config.valve.entity : config.plugs[dto.key === 'plug1' ? 0 : 1].entity;
+      entity = dto.key === 'curtain' ? config.curtain?.entity : dto.key === 'valve' ? config.valve.entity : config.plugs[dto.key === 'plug1' ? 0 : 1].entity;
       if (!entity) throw new BadRequestException('Kontrol ini belum dihubungkan.');
       const before = (await this.request('/states')).find(s => s.entity_id === entity);
       if (!before || !['on', 'off'].includes(before.state)) throw new BadRequestException('Perangkat belum tersedia. Periksa sambungannya.');
@@ -141,7 +143,11 @@ export class PanelAccessoriesService {
         if(latest.irrigationAutomation) await this.devices.update(device.id,{irrigationState:{stopPending:false,state:state.state!,
           checkedAt:new Date().toISOString(),message:'Kontrol manual digunakan. Jadwal otomatis nonaktif.'}});
       }
+      logHub.push('ha','info','Perintah Perlengkapan',`${device.name} (#${device.id}): ${dto.key} ${dto.action} terkonfirmasi`,{deviceId:device.id,deviceName:device.name,entity,key:dto.key,action:dto.action,automatic,confirmed:state.state});
       return result;
+    } catch(error) {
+      logHub.push('ha','error','Perintah Perlengkapan',`${device.name} (#${device.id}): ${dto.key} ${dto.action} gagal`,{deviceId:device.id,deviceName:device.name,entity,key:dto.key,action:dto.action,automatic,reason:(error as Error).message});
+      throw error;
     } finally { this.busy.delete(device.id); }
   }
 }

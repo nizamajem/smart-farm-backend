@@ -91,5 +91,8 @@ test('soil irrigation operates only main pump, stops at end, retries outages and
    assert.equal((await latest()).irrigationState.stopPending,false);
    await service.save(d.id,config);await devices.update(d.id,{growingMedium:'hydroponic'});
    await service.tick();assert.equal(pump,'off','non soil mode never starts irrigation');
+   const events=require('../dist/logs/log-hub').logHub.read('ha',0,2000);
+   assert.ok(events.some(e=>e.context==='Otomatis Penyiraman' && e.level==='error' && e.data.deviceId===d.id && e.data.reason==='offline'));
+   assert.ok(events.some(e=>e.context==='Perintah Perlengkapan' && e.data.automatic===true && e.data.action==='OFF' && e.data.confirmed==='off'));
  } finally {Date.now=oldNow;service.onModuleDestroy();await db.destroy();}
 });
