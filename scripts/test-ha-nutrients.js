@@ -60,6 +60,16 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       await automatic.tick();assert.equal(calls.length,0);
       await devices.update(d.id,{automaticNutrients:{enabled:false}});
     });
+    await t.test('GH1 Min Target TDS 520 writes the exact HA helper and HA ON remains ON',async()=>{
+      states.get(map.targetPpm).state='500';states.get(map.enabled).state='on';calls.length=0;
+      assert.equal((await automatic.current(d)).config.targetPpm,500);
+      assert.equal((await automatic.mode(d)).config.enabled,true);
+      const result=await automatic.save(d.id,{enabled:true,targetPpm:520});
+      assert.equal(states.get('input_number.gh1_target_tds').state,'520');
+      assert.equal(result.config.targetPpm,520);
+      assert.equal(result.config.enabled,true);
+      assert.deepEqual(calls,[{path:'/api/services/input_number/set_value',entity_id:'input_number.gh1_target_tds',value:520}]);
+    });
     await t.test('numeric edits write only the requested helpers and preserve the HA mode',async()=>{
       calls.length=0;
       const result=await automatic.save(d.id,{enabled:true,targetPpm:800,targetPh:6.2,abRunSeconds:15,settleSeconds:240});

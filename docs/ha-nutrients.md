@@ -7,11 +7,13 @@ Home Assistant menjadi sumber parameter dan menjalankan otomatisasi. Backend han
 | Parameter aplikasi | GH1 | GH2 |
 | --- | --- | --- |
 | Mode otomatis | `input_boolean.gh1_ab_mix_otomatis` | `input_boolean.gh2_ab_mix_otomatis` |
-| Target TDS | `input_number.gh1_target_tds` | `input_number.gh2_target_tds` |
+| Min Target TDS di aplikasi / Target TDS di HA | `input_number.gh1_target_tds` | `input_number.gh2_target_tds` |
 | Durasi dosis A+B | `input_number.gh1_durasi_dosis_ab` | `input_number.gh2_durasi_dosis_ab` |
 | Waktu pengadukan | `input_number.gh1_waktu_pengadukan_ab` | `input_number.gh2_waktu_pengadukan_ab` |
 
 Entity di atas diberikan pemilik greenhouse. Tidak ada entity pH dalam pemetaan ini; aplikasi menyembunyikan pengaturan target pH. Pemetaan opsional target pH atau min–maks tersedia untuk otomatisasi HA yang sudah mendukungnya.
+
+Kolom **Min Target TDS** di aplikasi memakai nilai tunggal helper HA secara langsung (`targetPpm` pada API). Contoh: nilai HA 500 tampil 500; saat pengguna menyimpan 520, `input_number.gh1_target_tds` ditulis 520. Nilai ini tidak dihitung rata-rata dengan Max Target TDS. Untuk pemetaan empat entity GH1/GH2 di atas, kolom Max Target TDS tidak ditampilkan karena tidak memiliki helper HA.
 
 ## Mengaktifkan integrasi
 
