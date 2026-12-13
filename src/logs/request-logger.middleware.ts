@@ -15,7 +15,7 @@ export function requestLogger(req: Request, res: Response, next: NextFunction) {
     if (res.statusCode >= 400 && body && typeof body === 'object') {
       const message = (body as { message?: unknown }).message;
       // Only validation/business messages; never log tokens, bodies or credentials.
-      if (/^\/api\/(?:devices\/\d+\/nutrients|app-releases)(?:\/|$)/.test(req.originalUrl.split('?')[0])) {
+      if (/^\/api\/(?:devices\/\d+\/nutrients|app-releases|home-assistant\/devices\/\d+\/relays)(?:\/|$)/.test(req.originalUrl.split('?')[0])) {
         const parts = Array.isArray(message) ? message.filter(v => typeof v === 'string') : typeof message === 'string' ? [message] : [];
         rejection = parts.join('; ').slice(0, 500) || undefined;
       }

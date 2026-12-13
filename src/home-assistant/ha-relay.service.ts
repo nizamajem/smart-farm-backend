@@ -14,6 +14,9 @@ const NAMES = ['Larutan A', 'Larutan B', 'pH Up', 'pH Down'];
 const validEntity = (id: string) => /^(switch|light)\.[a-z0-9_]+$/.test(id);
 export const MAX_MIX_ON_MS = 60_000;
 export const MAX_PH_ON_MS = 3_600_000;
+/** Batas tunggu konfirmasi state relay dari HA (di bawah timeout 10 dtk aplikasi). */
+const HA_CONFIRM_MS = 4_000;
+const HA_CONFIRM_POLL_MS = 400;
 
 /** Direct HA commands have their own route; they never enter the MQTT/HTTP queue. */
 @Injectable()
@@ -279,7 +282,7 @@ export class HaRelayService implements OnModuleDestroy {
         const others=RELAY_KEYS.filter((_,i)=>!channels.includes(i+1)).map(key=>device.haRelays?.[key]).filter((id):id is string=>!!id);
         await Promise.all(others.map(id=>this.turnOff(id)));
         if(others.length) {
-          const snapshot=await this.status(device);
+          const snapshot=await this.waitForStates(device,others,'off');
           if(others.some(id=>snapshot.find(s=>s.entityId===id)?.state!=='off'))throw new ConflictException('Pompa sebelumnya belum terkonfirmasi mati.');
         }
         if(this.manualVersion.get(deviceId)!==version)throw new ConflictException('Perintah dibatalkan oleh kontrol manual terbaru.');
@@ -290,7 +293,8 @@ export class HaRelayService implements OnModuleDestroy {
           if(failed)throw failed.reason;
           throw new ConflictException('Perintah dibatalkan oleh kontrol manual terbaru.');
         }
-        const states = await this.status(device);
+        // HA melaporkan state relay fisik dengan jeda: tunggu konfirmasi, jangan baca sekali saja.
+        const states = await this.waitForStates(device, entities as string[], 'on');
         if (channels.some(channel => states.find(state => state.relay === channel)?.state !== 'on')) {
           await Promise.allSettled(entities.filter((entity): entity is string => !!entity).map(entity => this.turnOff(entity)));
           throw new ConflictException(channels.length===2?'Kedua relay belum terkonfirmasi menyala; A/B dihentikan':'Pompa pH belum terkonfirmasi menyala.');
@@ -304,12 +308,30 @@ export class HaRelayService implements OnModuleDestroy {
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (failed) throw failed.reason;
       }
-      const result=await this.status(device);
+      const result=await this.waitForStates(device,entities.filter((id):id is string=>!!id&&validEntity(id)),'off');
       if(channels.some(channel=>result.find(s=>s.relay===channel)?.entityId && result.find(s=>s.relay===channel)?.state!=='off'))throw new ConflictException('Pompa belum terkonfirmasi mati.');
       return result;
     } finally {
       pending.delete(finished);finish();
       if(!pending.size){this.manualPending.delete(deviceId);this.manualBusy.delete(deviceId);}
+    }
+  }
+
+  /**
+   * Relay fisik (mis. Tuya/Zigbee) butuh waktu sebelum HA melaporkan state baru.
+   * Baca ulang status sampai semua entity sesuai, atau batas waktu habis;
+   * hasil terakhir tetap dikembalikan agar pemanggil yang memutuskan gagal.
+   */
+  private async waitForStates(device: Device, entityIds: string[], want: 'on' | 'off', timeoutMs = HA_CONFIRM_MS) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const snapshot = await this.status(device);
+      if (entityIds.every(id => snapshot.find(s => s.entityId === id)?.state === want)) return snapshot;
+      if (Date.now() >= deadline) {
+        logHub.push('ha', 'warn', 'Relay', `${entityIds.join(', ')} belum ${want.toUpperCase()} setelah ${timeoutMs} ms`);
+        return snapshot;
+      }
+      await new Promise(resolve => setTimeout(resolve, HA_CONFIRM_POLL_MS));
     }
   }
 
