@@ -1,0 +1,55 @@
+# Otomatis AB mix melalui Home Assistant
+
+Home Assistant menjadi sumber parameter dan menjalankan otomatisasi. Backend hanya membaca helper HA dan mengirim perubahan dari aplikasi. Backend tidak menjalankan siklus dosing lokal untuk perangkat yang memiliki pemetaan `haNutrients`.
+
+## Entity GH1 dan GH2
+
+| Parameter aplikasi | GH1 | GH2 |
+| --- | --- | --- |
+| Mode otomatis | `input_boolean.gh1_ab_mix_otomatis` | `input_boolean.gh2_ab_mix_otomatis` |
+| Target TDS | `input_number.gh1_target_tds` | `input_number.gh2_target_tds` |
+| Durasi dosis A+B | `input_number.gh1_durasi_dosis_ab` | `input_number.gh2_durasi_dosis_ab` |
+| Waktu pengadukan | `input_number.gh1_waktu_pengadukan_ab` | `input_number.gh2_waktu_pengadukan_ab` |
+
+Entity di atas diberikan pemilik greenhouse. Tidak ada entity pH dalam pemetaan ini; aplikasi menyembunyikan pengaturan target pH. Pemetaan opsional target pH atau min–maks tersedia untuk otomatisasi HA yang sudah mendukungnya.
+
+## Mengaktifkan integrasi
+
+1. Konfigurasikan `HA_BASE_URL` dan `HA_TOKEN` pada backend serta aktifkan integrasi HA. Token tetap di server.
+2. Deploy backend dan frontend, serta perbarui aplikasi mobile. Migration `AddHaNutrients1797120000000` dijalankan saat backend mulai (atau lewat migration runner deployment).
+3. Matikan otomatis backend lama dan hentikan pompa. Di web admin, buka Pengaturan perangkat → **Otomatis AB Mix melalui Home Assistant**.
+4. Pada greenhouse yang benar, pilih **Isi entity GH1** atau **Isi entity GH2**, periksa ID, lalu **Simpan pemetaan otomatis**. Backend memeriksa entity langsung di HA dan mencegah pemakaian helper yang sama oleh panel lain. Menyimpan pemetaan tidak mengubah helper HA.
+5. Di aplikasi → Campur Nutrisi, periksa target TDS, durasi dosis, dan waktu pengadukan. Simpan perubahan dan cocokkan nilainya di dashboard HA. Mode otomatis memakai helper boolean yang sama.
+
+API admin: `PUT /api/home-assistant/devices/:id/nutrients` (JWT admin):
+
+```json
+{
+  "enabled": "input_boolean.gh1_ab_mix_otomatis",
+  "targetPpm": "input_number.gh1_target_tds",
+  "abRunSeconds": "input_number.gh1_durasi_dosis_ab",
+  "settleSeconds": "input_number.gh1_waktu_pengadukan_ab"
+}
+```
+
+Status dan perubahan parameter tetap memakai `GET/PUT /api/devices/:id/nutrients/automatic`, dengan pemeriksaan kepemilikan perangkat. Status HA mengembalikan `source: "home_assistant"`, `config`, `parameters`, dan `limits`. Klien mengirim hanya parameter yang diedit agar perubahan HA pada parameter lain tidak tertimpa. Pengaturan lokal backend tidak ditimpa dengan salinan parameter HA.
+
+## Perilaku
+
+- Perubahan langsung di HA dibaca aplikasi setiap 2 detik selama halaman aktif. Isian yang sedang diedit tetap dipertahankan hingga disimpan; parameter lain mengikuti HA.
+- Saat mengubah parameter, backend mematikan boolean otomatis terlebih dahulu, menulis nilai dengan `input_number.set_value`, lalu membaca balik nilai tersebut. Otomatis diaktifkan kembali hanya jika semua penulisan terkonfirmasi dan pengguna meminta mode aktif.
+- Bila sebagian penulisan gagal, parameter yang sempat tersimpan tetap ada di HA dan mode otomatis tidak diaktifkan kembali. Aplikasi membaca ulang keadaan nyata; pengguna dapat memperbaiki lalu menyimpan ulang.
+- Bila HA tidak tersedia, aplikasi menonaktifkan simpan/ubah mode sampai dimuat ulang. Tidak ada fallback dosing otomatis ke backend.
+- Kontrol manual pompa mematikan boolean otomatis HA sebelum mengambil alih. Tombol Hentikan mematikan mode HA serta mengirim OFF ke relay. ON dosing terkalibrasi dari endpoint lama ditolak untuk panel yang sudah memakai HA.
+- Otomatisasi yang berjalan di HA harus menggunakan keempat helper ini dan menghentikan proses/pompa ketika boolean otomatis menjadi OFF. Integrasi ini tidak membuat atau mengganti YAML otomatisasi HA. Pengaturan pengadukan adalah jeda otomatisasi HA, bukan saklar motor pengaduk baru.
+- Durasi dosis aplikasi tetap 1–60 detik, waktu pengadukan 1–3600 detik, target TDS 1–10000 ppm, dengan validasi tambahan min/max/step milik helper HA. Durasi menggunakan detik. Mode backend lama mempertahankan jeda minimum 60 detik.
+
+Pemeriksaan lokal memakai HA tiruan dan SQLite di memori; tidak mengendalikan pompa asli:
+
+```powershell
+cd backend
+npm run build
+node --test scripts/test-ha-nutrients.js scripts/test-automatic-nutrients.js scripts/test-mobile-panel.js scripts/test-manual-takeover.js
+```
+
+Referensi aksi HA: [Input number](https://www.home-assistant.io/integrations/input_number/), [Input boolean](https://www.home-assistant.io/integrations/input_boolean/).

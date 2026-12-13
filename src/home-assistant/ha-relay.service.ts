@@ -8,6 +8,7 @@ import { MAX_ON_MS } from '../devices/dto';
 import { logHub } from '../logs/log-hub';
 import { SettingsService } from '../settings/settings.service';
 import type { HaState } from './home-assistant.service';
+import { HaNutrientsService } from './ha-nutrients.service';
 
 const NAMES = ['Larutan A', 'Larutan B', 'pH Up', 'pH Down'];
 const validEntity = (id: string) => /^(switch|light)\.[a-z0-9_]+$/.test(id);
@@ -47,6 +48,7 @@ export class HaRelayService implements OnModuleDestroy {
   constructor(
     @InjectRepository(Device) private readonly devices: Repository<Device>,
     private readonly settings: SettingsService,
+    private readonly haNutrients?: HaNutrientsService,
   ) {}
 
   private async request<T>(path: string, data?: object): Promise<T> {
@@ -216,6 +218,21 @@ export class HaRelayService implements OnModuleDestroy {
   /** Persistent manual switches are separate from calibrated timed dosing. */
   async manualSwitch(deviceId: number, relay: number, action: 'ON' | 'OFF') {
     if (![1, 2, 3, 4].includes(relay) || !['ON', 'OFF'].includes(action)) throw new BadRequestException('Relay atau aksi tidak valid');
+    const device = await this.devices.findOneByOrFail({id: deviceId});
+    if (device.haNutrients) {
+      if (!this.haNutrients) throw new ServiceUnavailableException('Kontrol Home Assistant belum tersedia.');
+      if (action === 'ON') return this.haNutrients.manual(device, () => this.manualSwitchLocal(deviceId, relay, action), () => this.manualSwitchLocal(deviceId, relay, 'OFF'));
+      let failure: unknown;
+      try { await this.haNutrients.disable(device); } catch (e) { failure = e; }
+      const result = await this.manualSwitchLocal(deviceId, relay, action);
+      if (failure) throw failure;
+      return result;
+    }
+    return this.manualSwitchLocal(deviceId, relay, action);
+  }
+
+  private async manualSwitchLocal(deviceId: number, relay: number, action: 'ON' | 'OFF') {
+    if (![1, 2, 3, 4].includes(relay) || !['ON', 'OFF'].includes(action)) throw new BadRequestException('Relay atau aksi tidak valid');
     if (action==='ON' && (this.manualBusy.has(deviceId) || this.saving || this.stopping)) throw new ConflictException('Kontrol panel sedang digunakan');
     const version=(this.manualVersion.get(deviceId)||0)+1;
     this.manualVersion.set(deviceId,version);
@@ -324,6 +341,7 @@ export class HaRelayService implements OnModuleDestroy {
     // Only A/B belonging to the same reserved mix may overlap. pH stays exclusive.
     const device = await this.devices.findOneBy({ id: command.deviceId });
     if (!device || device.haRelays?.[RELAY_KEYS[command.relay - 1]] !== entityId) throw new ConflictException('Pemetaan berubah. Muat ulang panel.');
+    if (device.haNutrients) throw new ConflictException('Greenhouse ini memakai Home Assistant. Gunakan kontrol manual pompa atau pengaturan otomatis.');
     if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pompa nutrisi atau pH.');
     const parallelAB = !!mixToken && mix?.token === mixToken && mix.kind === 'mix' && [1, 2].includes(command.relay);
     const otherBusy = () => Object.entries(device.haRelays || {}).some(([key, id]) => this.active.has(id) && !(parallelAB && ['relay1', 'relay2'].includes(key)));

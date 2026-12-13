@@ -1,0 +1,142 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {DataSource} = require('typeorm');
+const {databaseOptions} = require('../dist/database.config');
+const {Device} = require('../dist/devices/device.entity');
+const {User} = require('../dist/users/user.entity');
+const {HaNutrientsService} = require('../dist/home-assistant/ha-nutrients.service');
+const {HaRelayService} = require('../dist/home-assistant/ha-relay.service');
+const {AutomaticNutrientsService} = require('../dist/devices/automatic-nutrients.service');
+
+test('HA owns nutrient parameters, bidirectional reads, guarded writes and manual takeover', async t => {
+  const originalFetch = global.fetch;
+  const oldBase = process.env.HA_BASE_URL, oldToken = process.env.HA_TOKEN;
+  process.env.HA_BASE_URL = 'http://ha.invalid'; process.env.HA_TOKEN = 'test';
+  const db = new DataSource({...databaseOptions(), database: ':memory:'});
+  await db.initialize(); await db.runMigrations();
+  const devices = db.getRepository(Device);
+  const owner = await db.getRepository(User).save({name:'Farmer',email:'ha-nutrients@test.invalid',passwordHash:'unused',role:'user'});
+  const create = name => devices.save({name,ownerId:owner.id,apiKey:name,relayLabels:[],haRelays:{relay1:'switch.a',relay2:'switch.b'}});
+  let d = await create('GH1');
+  const other = await create('GH2');
+  const map = {enabled:'input_boolean.gh1_ab_mix_otomatis',targetPpm:'input_number.gh1_target_tds',targetPh:'input_number.gh1_ph',abRunSeconds:'input_number.gh1_durasi_dosis_ab',settleSeconds:'input_number.gh1_waktu_pengadukan_ab'};
+  const states = new Map();
+  const add = (id,state,attributes={}) => states.set(id,{entity_id:id,state:String(state),attributes});
+  add(map.enabled,'off'); add(map.targetPpm,500,{min:100,max:2000,step:10});
+  add(map.targetPh,6,{min:4,max:8,step:0.1}); add(map.abRunSeconds,10,{min:1,max:60,step:1});
+  add(map.settleSeconds,180,{min:60,max:3600,step:1}); add('switch.a','off');add('switch.b','off');
+  const calls = [];
+  let failEntity, ignoreEntity, holdOn, enteredOn;
+  let allowed = true;
+  global.fetch = async (url, init={}) => {
+    const path = new URL(url).pathname;
+    if (init.method === 'POST') {
+      const body = JSON.parse(init.body); calls.push({path,...body});
+      if (body.entity_id === failEntity) return Response.json({}, {status:503});
+      if (path.endsWith('/turn_on') && body.entity_id === map.enabled && holdOn) {enteredOn();await holdOn;}
+      if (body.entity_id !== ignoreEntity) states.get(body.entity_id).state = path.endsWith('/set_value') ? String(body.value) : path.endsWith('/turn_on') ? 'on' : 'off';
+      return Response.json([]);
+    }
+    return Response.json(path === '/api/states' ? [...states.values()] : states.get(decodeURIComponent(path.split('/').at(-1))));
+  };
+  const settings = {getBool:async()=>allowed};
+  const ha = new HaNutrientsService(devices,settings);
+  const automatic = new AutomaticNutrientsService(devices,{findOne:async()=>{throw Error('Local readings must not be used');}}, {}, {}, ha);
+  const relays = new HaRelayService(devices, settings, ha);
+  try {
+    await t.test('migration stores explicit per-panel mapping without changing HA values', async()=>{
+      d = await ha.saveMapping(d.id,map);
+      assert.deepEqual(d.haNutrients,map); assert.equal(calls.length,0);
+      assert.equal((await automatic.current(d)).config.targetPpm,500);
+      await assert.rejects(ha.saveMapping(other.id,map),/greenhouse lain/);
+      await assert.rejects(ha.saveMapping(d.id,{...map,ppmMin:'input_number.minimum',ppmMax:'input_number.maximum'}),/satu target/);
+    });
+    await t.test('HA edits and mode changes are read directly; no local automatic dosing',async()=>{
+      states.get(map.targetPpm).state='700';states.get(map.enabled).state='on';
+      await devices.update(d.id,{automaticNutrients:{enabled:true}});
+      const live=await automatic.current(d);
+      assert.equal(live.source,'home_assistant');assert.equal(live.config.targetPpm,700);assert.equal(live.config.enabled,true);
+      await automatic.tick();assert.equal(calls.length,0);
+      await devices.update(d.id,{automaticNutrients:{enabled:false}});
+    });
+    await t.test('app writes HA values and verifies before restoring ON',async()=>{
+      calls.length=0;
+      const result=await automatic.save(d.id,{enabled:true,targetPpm:800,targetPh:6.2,abRunSeconds:15,settleSeconds:240});
+      assert.equal(result.config.targetPpm,800);assert.equal(result.config.targetPh,6.2);
+      assert.equal(result.config.settleSeconds,240);assert.equal(result.config.enabled,true);
+      assert.ok(calls[0].path.endsWith('/turn_off'));assert.ok(calls.at(-1).path.endsWith('/turn_on'));
+      assert.deepEqual(calls.filter(c=>c.path.endsWith('/set_value')).map(c=>c.entity_id),[map.targetPpm,map.targetPh,map.abRunSeconds,map.settleSeconds]);
+      assert.equal((await devices.findOneByOrFail({id:other.id})).haNutrients,null);
+      assert.equal((await devices.findOneByOrFail({id:d.id})).automaticNutrients.enabled,false);
+    });
+    await t.test('invalid bounds, precision, unmapped fields and disabled integration send no mutations',async()=>{
+      calls.length=0;
+      await assert.rejects(ha.save(d,{enabled:true,targetPpm:2500}),/batas/);
+      await assert.rejects(ha.save(d,{enabled:true,targetPpm:805}),/langkah/);
+      await assert.rejects(ha.save(d,{enabled:true,ppmMin:700}),/belum dipetakan/);
+      allowed=false;await assert.rejects(ha.save(d,{enabled:true}),/dimatikan/);allowed=true;
+      assert.equal(calls.length,0);
+    });
+    await t.test('partial write failure leaves HA OFF and never falls back to local settings',async()=>{
+      calls.length=0;failEntity=map.abRunSeconds;
+      await assert.rejects(ha.save(d,{enabled:true,targetPpm:900,abRunSeconds:20}));
+      assert.equal(states.get(map.enabled).state,'off');assert.equal(states.get(map.targetPpm).state,'900');
+      assert.ok(!calls.some(c=>c.path.endsWith('/turn_on')));failEntity=undefined;
+      const result=await ha.status(d);assert.equal(result.config.targetPpm,900);assert.equal(result.config.enabled,false);
+    });
+    await t.test('unconfirmed values prevent ON; unavailable HA is not replaced by cached config',async()=>{
+      ignoreEntity=map.targetPpm;
+      await assert.rejects(ha.save(d,{enabled:true,targetPpm:1000}),/belum terkonfirmasi/);
+      assert.equal(states.get(map.enabled).state,'off');ignoreEntity=undefined;
+      states.get(map.targetPpm).state='unavailable';await assert.rejects(automatic.current(d),/belum tersedia/);
+      states.get(map.targetPpm).state='900';
+    });
+    await t.test('mode-only edits preserve newly changed HA parameters',async()=>{
+      states.get(map.settleSeconds).state='300';calls.length=0;
+      await ha.save(d,{enabled:true});
+      assert.equal(states.get(map.settleSeconds).state,'300');assert.ok(!calls.some(c=>c.path.endsWith('set_value')));
+    });
+    await t.test('manual takeover disables HA before either A/B ON and blocks automatic while manual runs',async()=>{
+      calls.length=0;
+      await relays.manualSwitch(d.id,1,'ON');
+      assert.equal(states.get(map.enabled).state,'off');assert.equal(states.get('switch.a').state,'on');assert.equal(states.get('switch.b').state,'on');
+      assert.ok(calls[0].path.endsWith('/input_boolean/turn_off'));
+      await assert.rejects(ha.save(d,{enabled:true}),/Hentikan pompa manual/);
+      await relays.manualSwitch(d.id,1,'OFF');
+    });
+    await t.test('GH2 uses exactly the four supplied helpers and remains separate from GH1',async()=>{
+      const gh2Map={enabled:'input_boolean.gh2_ab_mix_otomatis',targetPpm:'input_number.gh2_target_tds',abRunSeconds:'input_number.gh2_durasi_dosis_ab',settleSeconds:'input_number.gh2_waktu_pengadukan_ab'};
+      for(const key of Object.keys(gh2Map)) {
+        const source=states.get(map[key]);add(gh2Map[key],key==='enabled'?'off':source.state,source.attributes);
+      }
+      const gh2=await ha.saveMapping(other.id,gh2Map);
+      const originalGh1=states.get(map.targetPpm).state;
+      const result=await ha.save(gh2,{enabled:false,targetPpm:600,settleSeconds:180});
+      assert.equal(result.config.targetPpm,600);assert.equal(result.config.phEnabled,false);
+      assert.ok(!result.parameters.includes('targetPh'));
+      assert.equal(states.get(map.targetPpm).state,originalGh1);
+      await assert.rejects(ha.save(gh2,{enabled:false,targetPh:6.1}),/belum dipetakan/);
+    });
+    await t.test('OFF overrides a delayed save ON and concurrent writes are rejected',async()=>{
+      let release;
+      holdOn=new Promise(resolve=>{release=resolve;});
+      const entered=new Promise(resolve=>{enteredOn=resolve;});
+      const saving=ha.save(d,{enabled:true});
+      const outcome=saving.then(()=>null,error=>error);
+      await entered;
+      await assert.rejects(ha.save(d,{enabled:false}),/sedang disimpan/);
+      await ha.disable(d);release();
+      assert.ok(await outcome);assert.equal(states.get(map.enabled).state,'off');holdOn=undefined;
+    });
+    await t.test('mapping changes require OFF and do not enable the local scheduler',async()=>{
+      states.get(map.enabled).state='on';await assert.rejects(ha.saveMapping(d.id,{enabled:''}),/Matikan otomatis/);
+      states.get(map.enabled).state='off';
+      const result=await ha.saveMapping(d.id,{enabled:''});assert.equal(result.haNutrients,null);
+      assert.equal(result.automaticNutrients.enabled,false);
+    });
+  } finally {
+    await relays.onModuleDestroy();automatic.onModuleDestroy();await db.destroy();global.fetch=originalFetch;
+    if(oldBase===undefined)delete process.env.HA_BASE_URL;else process.env.HA_BASE_URL=oldBase;
+    if(oldToken===undefined)delete process.env.HA_TOKEN;else process.env.HA_TOKEN=oldToken;
+  }
+});

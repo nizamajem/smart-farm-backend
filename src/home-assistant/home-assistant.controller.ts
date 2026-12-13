@@ -8,6 +8,8 @@ import { HaEntitiesDto, HaRelaysDto, HaMcbDto, HaMcbCommandDto, HaMcbSensorsDto,
 import { HomeAssistantService } from './home-assistant.service';
 import { HaRelayService } from './ha-relay.service';
 import { DevicesService } from '../devices/devices.service';
+import { HaNutrientsService } from './ha-nutrients.service';
+import { HaNutrientsDto } from './ha-nutrients';
 
 @Controller('home-assistant')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -18,7 +20,16 @@ export class HomeAssistantController {
     private readonly activity: ActivityService,
     private readonly relays: HaRelayService,
     private readonly devices: DevicesService,
+    private readonly haNutrients: HaNutrientsService,
   ) {}
+
+  @Put('devices/:id/nutrients')
+  async setNutrients(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: HaNutrientsDto, @Client() client: ClientInfo) {
+    await this.devices.getOwned(user, id);
+    const device = await this.haNutrients.saveMapping(id, dto);
+    await this.activity.action(user.sub, 'ha.nutrients-mapping', `Mengubah pemetaan otomatis nutrisi untuk "${device.name}"`, {deviceId: id, client});
+    return device;
+  }
 
   @Get('health')
   health() {

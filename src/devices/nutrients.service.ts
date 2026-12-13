@@ -5,12 +5,13 @@ import { Device } from './device.entity';
 import { RelayCommand } from './relay-command.entity';
 import { HaRelayService, MAX_MIX_ON_MS, MAX_PH_ON_MS } from '../home-assistant/ha-relay.service';
 import type { MixDto, RecipeDto, PumpCalibrationDto, PhDoseDto } from './nutrients.controller';
+import { HaNutrientsService } from '../home-assistant/ha-nutrients.service';
 
 @Injectable()
 export class NutrientsService implements OnModuleInit, OnModuleDestroy {
   private readonly jobs = new Map<number, Promise<void>>();
   private readonly phJobs = new Map<number, Promise<void>>();
-  constructor(@InjectRepository(Device) private readonly devices: Repository<Device>, @InjectRepository(RelayCommand) private readonly commands: Repository<RelayCommand>, private readonly relays: HaRelayService) {}
+  constructor(@InjectRepository(Device) private readonly devices: Repository<Device>, @InjectRepository(RelayCommand) private readonly commands: Repository<RelayCommand>, private readonly relays: HaRelayService, private readonly haNutrients?: HaNutrientsService) {}
 
   async onModuleInit() {
     for (const device of await this.devices.find()) {
@@ -51,6 +52,7 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
     try {
       const device = await this.devices.findOneByOrFail({ id });
       if (device.lastPhDose?.requestId === dto.requestId) { this.relays.releaseMix(id, token); return this.status(device); }
+      if (device.haNutrients) throw new ConflictException('Greenhouse ini memakai otomatisasi Home Assistant. Gunakan kontrol manual pompa atau pengaturan otomatis.');
       if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi atau pH.');
       if (automatic && !device.automaticNutrients?.enabled) throw new ConflictException('Otomatis sudah dinonaktifkan.');
       // Automatic feedback uses a short timed pulse; no ml conversion is assumed.
@@ -90,13 +92,21 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
 
   private async disableAutomatic(id: number) {
     const d = await this.devices.findOneByOrFail({id});
+    if (d.haNutrients) {
+      if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+      await this.haNutrients.disable(d);
+    }
     if(d.automaticNutrients?.enabled) await this.devices.update(id,{automaticNutrients:{...d.automaticNutrients,enabled:false}});
   }
   async stopPh(id: number, preserveAutomatic = false) {
-    if (!preserveAutomatic) await this.disableAutomatic(id);
+    let disableError: unknown;
+    if (!preserveAutomatic) {
+      try { await this.disableAutomatic(id); } catch (e) { disableError = e; }
+    }
     const device = await this.devices.findOneByOrFail({ id });
     await this.relays.cancelMix(device, 'ph');
     if (this.phJobs.has(id)) await this.phJobs.get(id);
+    if (disableError) throw disableError;
     return this.status(await this.devices.findOneByOrFail({ id }));
   }
   async saveRecipe(id: number, recipe: RecipeDto) {
@@ -153,6 +163,7 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
     try {
       const device = await this.devices.findOneByOrFail({ id });
       if (device.lastMix?.requestId === dto.requestId) { this.relays.releaseMix(id, token); return this.status(device); }
+      if (device.haNutrients) throw new ConflictException('Greenhouse ini memakai otomatisasi Home Assistant. Gunakan Mulai Campur manual atau pengaturan otomatis.');
       if (!dto.newWater && dto.mode !== 'correction') throw new BadRequestException('Konfirmasi air belum diberi AB mix');
       if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi atau pH.');
       if (automatic && !device.automaticNutrients?.enabled) throw new ConflictException('Otomatis sudah dinonaktifkan.');
@@ -215,10 +226,14 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
     }
   }
   async stop(id: number, preserveAutomatic = false) {
-    if (!preserveAutomatic) await this.disableAutomatic(id);
+    let disableError: unknown;
+    if (!preserveAutomatic) {
+      try { await this.disableAutomatic(id); } catch (e) { disableError = e; }
+    }
     const device = await this.devices.findOneByOrFail({ id });
     await this.relays.cancelMix(device, 'mix');
     if (this.jobs.has(id)) await this.jobs.get(id);
+    if (disableError) throw disableError;
     return this.status(await this.devices.findOneByOrFail({ id }));
   }
   async onModuleDestroy() { await Promise.allSettled([...this.jobs.keys()].map(id => this.stop(id,true)).concat([...this.phJobs.keys()].map(id => this.stopPh(id,true)))); }

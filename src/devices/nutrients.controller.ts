@@ -52,7 +52,7 @@ export class PhDoseDto extends PhPlanDto {
 export class NutrientsController {
   constructor(private readonly devices: DevicesService, private readonly nutrients: NutrientsService, private readonly automatic: AutomaticNutrientsService) {}
   @Get('automatic')
-  async automaticStatus(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) { return this.automatic.status(await this.devices.getOwned(user, id)); }
+  async automaticStatus(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) { return this.automatic.current(await this.devices.getOwned(user, id)); }
   @Put('automatic')
   async automaticSave(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: AutomaticNutrientsDto) { await this.devices.getOwned(user, id); return this.automatic.save(id, dto); }
   @Get()

@@ -6,13 +6,22 @@ import { SensorReading } from './sensor-reading.entity';
 import { NutrientsService } from './nutrients.service';
 import { AutomaticNutrientsDto, nutrientRange } from './automatic-nutrients';
 import { PanelAccessoriesService } from './panel-accessories.service';
+import { HaNutrientsService } from '../home-assistant/ha-nutrients.service';
 
 @Injectable()
 export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private readonly locks = new Set<number>();
   private stopping = false;
-  constructor(@InjectRepository(Device) private devices: Repository<Device>, @InjectRepository(SensorReading) private readings: Repository<SensorReading>, private nutrients: NutrientsService, private accessories: PanelAccessoriesService) {}
+  constructor(@InjectRepository(Device) private devices: Repository<Device>, @InjectRepository(SensorReading) private readings: Repository<SensorReading>, private nutrients: NutrientsService, private accessories: PanelAccessoriesService, private haNutrients?: HaNutrientsService) {}
+
+  async current(d: Device) {
+    if (d.haNutrients) {
+      if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+      return this.haNutrients.status(d);
+    }
+    return {source: 'backend', ...this.status(d)};
+  }
 
   private async circulationReady(d: Device): Promise<boolean> {
     try { return await this.accessories.circulationRunning(d); }
@@ -33,10 +42,15 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     this.locks.add(id);
     try {
       const d = await this.devices.findOneByOrFail({id});
+      if (d.haNutrients) {
+        if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+        return await this.haNutrients.save(d, config);
+      }
       if (d.growingMedium === 'soil' && config.enabled) throw new BadRequestException('Media tanah tidak menggunakan pencampuran nutrisi.');
       const range=nutrientRange(config);
       const abRunSeconds=config.abRunSeconds ?? d.automaticNutrients?.abRunSeconds ?? 1;
       if(!Number.isInteger(abRunSeconds) || abRunSeconds<1 || abRunSeconds>60) throw new BadRequestException('Lama A+B sekali jalan harus 1 sampai 60 detik.');
+      if (!Number.isInteger(config.settleSeconds) || config.settleSeconds < 60 || config.settleSeconds > 3600) throw new BadRequestException('Waktu pengadukan backend harus 60 sampai 3600 detik.');
       for(const c of [config]) {
         if ((c.ppmMin==null)!==(c.ppmMax==null) || (c.phMin==null)!==(c.phMax==null)) throw new BadRequestException('Isi kedua batas min dan maks.');
         const r=nutrientRange(c);
@@ -71,7 +85,7 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
   async tick() {
     if(this.stopping)return;
     for(const d of await this.devices.find()) {
-      if(!d.automaticNutrients?.enabled || this.locks.has(d.id))continue;
+      if(d.haNutrients || !d.automaticNutrients?.enabled || this.locks.has(d.id))continue;
       this.locks.add(d.id);
       try {await this.evaluate(d);} catch {const latest=await this.devices.findOneByOrFail({id:d.id});await this.pause(latest,'Otomatis aktif, menunggu pembacaan atau sambungan alat.',!!latest.automaticState?.phase);}
       finally {this.locks.delete(d.id);}
