@@ -60,12 +60,12 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       await automatic.tick();assert.equal(calls.length,0);
       await devices.update(d.id,{automaticNutrients:{enabled:false}});
     });
-    await t.test('app writes HA values and verifies before restoring ON',async()=>{
+    await t.test('numeric edits write only the requested helpers and preserve the HA mode',async()=>{
       calls.length=0;
       const result=await automatic.save(d.id,{enabled:true,targetPpm:800,targetPh:6.2,abRunSeconds:15,settleSeconds:240});
       assert.equal(result.config.targetPpm,800);assert.equal(result.config.targetPh,6.2);
       assert.equal(result.config.settleSeconds,240);assert.equal(result.config.enabled,true);
-      assert.ok(calls[0].path.endsWith('/turn_off'));assert.ok(calls.at(-1).path.endsWith('/turn_on'));
+      assert.ok(calls.every(c=>c.path.endsWith('/set_value')));
       assert.deepEqual(calls.filter(c=>c.path.endsWith('/set_value')).map(c=>c.entity_id),[map.targetPpm,map.targetPh,map.abRunSeconds,map.settleSeconds]);
       assert.equal((await devices.findOneByOrFail({id:other.id})).haNutrients,null);
       assert.equal((await devices.findOneByOrFail({id:d.id})).automaticNutrients.enabled,false);
@@ -75,20 +75,20 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       await assert.rejects(ha.save(d,{enabled:true,targetPpm:2500}),/batas/);
       await assert.rejects(ha.save(d,{enabled:true,targetPpm:805}),/langkah/);
       await assert.rejects(ha.save(d,{enabled:true,ppmMin:700}),/belum dipetakan/);
-      allowed=false;await assert.rejects(ha.save(d,{enabled:true}),/dimatikan/);allowed=true;
+      allowed=false;await assert.rejects(ha.save(d,{enabled:true,targetPpm:900}),/dimatikan/);allowed=true;
       assert.equal(calls.length,0);
     });
-    await t.test('partial write failure leaves HA OFF and never falls back to local settings',async()=>{
+    await t.test('partial numeric failure never changes the independent HA mode',async()=>{
       calls.length=0;failEntity=map.abRunSeconds;
       await assert.rejects(ha.save(d,{enabled:true,targetPpm:900,abRunSeconds:20}));
-      assert.equal(states.get(map.enabled).state,'off');assert.equal(states.get(map.targetPpm).state,'900');
+      assert.equal(states.get(map.enabled).state,'on');assert.equal(states.get(map.targetPpm).state,'900');
       assert.ok(!calls.some(c=>c.path.endsWith('/turn_on')));failEntity=undefined;
-      const result=await ha.status(d);assert.equal(result.config.targetPpm,900);assert.equal(result.config.enabled,false);
+      const result=await ha.status(d);assert.equal(result.config.targetPpm,900);assert.equal(result.config.enabled,true);
     });
     await t.test('unconfirmed values prevent ON; unavailable HA is not replaced by cached config',async()=>{
       ignoreEntity=map.targetPpm;
       await assert.rejects(ha.save(d,{enabled:true,targetPpm:1000}),/belum terkonfirmasi/);
-      assert.equal(states.get(map.enabled).state,'off');ignoreEntity=undefined;
+      assert.equal(states.get(map.enabled).state,'on');ignoreEntity=undefined;
       states.get(map.targetPpm).state='unavailable';await assert.rejects(automatic.current(d),/belum tersedia/);
       states.get(map.targetPpm).state='900';
     });
@@ -103,12 +103,12 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       assert.equal(states.get(map.enabled).state,'off','failed parameter read cannot prevent sending OFF');
       states.get(map.targetPpm).state='900';allowed=true;
     });
-    await t.test('manual takeover disables HA before either A/B ON and blocks automatic while manual runs',async()=>{
+    await t.test('manual takeover disables HA; explicit HA ON has no pump precondition',async()=>{
       calls.length=0;
       await relays.manualSwitch(d.id,1,'ON');
       assert.equal(states.get(map.enabled).state,'off');assert.equal(states.get('switch.a').state,'on');assert.equal(states.get('switch.b').state,'on');
       assert.ok(calls[0].path.endsWith('/input_boolean/turn_off'));
-      await assert.rejects(ha.save(d,{enabled:true}),/Hentikan pompa manual/);
+      assert.equal((await automatic.setMode(d,true)).config.enabled,true);
       await relays.manualSwitch(d.id,1,'OFF');
     });
     await t.test('GH2 uses exactly the four supplied helpers and remains separate from GH1',async()=>{
@@ -134,7 +134,18 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       const off=await automatic.save(d.id,{enabled:false});
       assert.equal(off.config.enabled,false);
       release();
-      assert.ok(await outcome);assert.equal(states.get(map.enabled).state,'off');holdOn=undefined;
+      assert.equal(await outcome,null);assert.equal(states.get(map.enabled).state,'off');holdOn=undefined;
+    });
+    await t.test('mode uses only the mapped boolean even with unavailable pumps and numeric helpers',async()=>{
+      const saved=new Map([...states].map(([key,state])=>[key,state.state]));
+      for(const [id,state] of states)if(id!==map.enabled)state.state='unavailable';
+      allowed=false;calls.length=0;
+      assert.equal((await automatic.setMode(d,true)).config.enabled,true);
+      assert.equal((await automatic.mode(d)).config.enabled,true);
+      assert.equal((await automatic.setMode(d,false)).config.enabled,false);
+      assert.deepEqual(calls.map(c=>c.entity_id),[map.enabled,map.enabled]);
+      for(const [key,state]of saved)states.get(key).state=state;
+      allowed=true;
     });
     await t.test('mapping changes require OFF and do not enable the local scheduler',async()=>{
       const nutrients=new NutrientsService(devices,{},relays,ha);

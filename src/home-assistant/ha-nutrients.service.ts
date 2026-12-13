@@ -18,7 +18,7 @@ export class HaNutrientsService {
   private busy = new Set<number>();
   private mappingBusy = false;
   private versions = new Map<number, number>();
-  private stopping = new Map<number, Promise<void>>();
+  private desiredMode = new Map<number, boolean>();
   constructor(@InjectRepository(Device) private devices: Repository<Device>, private settings: SettingsService) {}
 
   private async request<T>(path: string, body?: object): Promise<T> {
@@ -70,24 +70,38 @@ export class HaNutrientsService {
     if (state.state !== (on ? 'on' : 'off')) throw new BadGatewayException('Mode otomatis Home Assistant belum terkonfirmasi. Muat ulang status.');
   }
 
+  async mode(device: Device) {
+    if (!device.haNutrients) throw new BadRequestException('Pemetaan otomatis Home Assistant belum diatur.');
+    const state = await this.request<State>(`/states/${encodeURIComponent(device.haNutrients.enabled)}`);
+    if (!['on', 'off'].includes(state.state)) throw new ServiceUnavailableException('Status otomatis Home Assistant belum tersedia.');
+    return {source: 'home_assistant' as const, config: {enabled: state.state === 'on'}};
+  }
+
+  async setMode(device: Device, enabled: boolean) {
+    if (!device.haNutrients) throw new BadRequestException('Pemetaan otomatis Home Assistant belum diatur.');
+    const version = (this.versions.get(device.id) ?? 0) + 1;
+    this.versions.set(device.id, version);
+    this.desiredMode.set(device.id, enabled);
+    await this.toggle(device.haNutrients.enabled, enabled);
+    if (this.versions.get(device.id) !== version) {
+      await this.toggle(device.haNutrients.enabled, this.desiredMode.get(device.id) ?? false);
+    }
+    return this.mode(device);
+  }
+
   /** Manual controls must disable the HA controller before taking over any pump. */
   async disable(device: Device) {
     if (!device.haNutrients) return;
-    this.versions.set(device.id, (this.versions.get(device.id) ?? 0) + 1);
-    const pending = this.stopping.get(device.id);
-    if (pending) return pending;
-    const stop = this.toggle(device.haNutrients.enabled, false);
-    this.stopping.set(device.id, stop);
-    try { await stop; } finally { this.stopping.delete(device.id); }
+    await this.setMode(device, false);
   }
 
   async manual<T>(device: Device, send: () => Promise<T>, cancel: () => Promise<unknown>): Promise<T> {
-    if (this.mappingBusy || this.busy.has(device.id) || this.stopping.has(device.id)) throw new ConflictException('Kontrol Home Assistant sedang digunakan.');
+    if (this.mappingBusy || this.busy.has(device.id)) throw new ConflictException('Kontrol Home Assistant sedang digunakan.');
     this.busy.add(device.id);
-    const version = this.versions.get(device.id) ?? 0;
     try {
-      await this.toggle(device.haNutrients!.enabled, false);
-      if ((this.versions.get(device.id) ?? 0) !== version) throw new ConflictException('Kontrol manual dibatalkan oleh perintah Hentikan.');
+      const mode = await this.setMode(device, false);
+      const version = this.versions.get(device.id) ?? 0;
+      if (mode.config.enabled) throw new ConflictException('Kontrol manual dibatalkan oleh perubahan mode terbaru.');
       const result = await send();
       if ((this.versions.get(device.id) ?? 0) !== version) {
         await cancel();
@@ -99,24 +113,18 @@ export class HaNutrientsService {
   }
 
   async save(device: Device, dto: AutomaticNutrientsDto) {
-    // OFF must not depend on numeric helpers, integration enablement, or a save lock.
-    // It also invalidates an in-flight ON via disable's version counter.
-    if (dto.enabled === false && HA_NUTRIENT_NUMBERS.every(key => dto[key] === undefined)) {
-      await this.disable(device);
+    // Older clients can still send a mode-only body to this endpoint.
+    // New clients use setMode directly without loading numeric helpers.
+    if (HA_NUTRIENT_NUMBERS.every(key => dto[key] === undefined)) {
+      await this.setMode(device, dto.enabled);
       return this.status(device);
     }
-    if (this.mappingBusy || this.busy.has(device.id) || this.stopping.has(device.id)) throw new ConflictException('Pengaturan Home Assistant sedang disimpan.');
+    if (this.mappingBusy || this.busy.has(device.id)) throw new ConflictException('Pengaturan Home Assistant sedang disimpan.');
     this.busy.add(device.id);
-    const version = this.versions.get(device.id) ?? 0;
-    let mutationStarted = false;
     const map = device.haNutrients!;
     try {
       if (!(await this.settings.getBool('ha.enabled'))) throw new ServiceUnavailableException('Integrasi Home Assistant sedang dimatikan.');
       const before = await this.snapshot(map);
-      if (dto.enabled && !before.config.enabled) {
-        const states = await this.request<State[]>('/states');
-        if (Object.values(device.haRelays || {}).some(id => states.find(s => s.entity_id === id)?.state !== 'off')) throw new ConflictException('Hentikan pompa manual sebelum mengaktifkan otomatis Home Assistant.');
-      }
       const changes: [HaNutrientNumber, number][] = [];
       for (const key of HA_NUTRIENT_NUMBERS) {
         if (!map[key] && dto[key] !== undefined) throw new BadRequestException(`Parameter ${key} belum dipetakan ke Home Assistant. Muat ulang aplikasi atau periksa pemetaan.`);
@@ -132,37 +140,18 @@ export class HaNutrientsService {
       for (const [min, max] of [['ppmMin', 'ppmMax'], ['phMin', 'phMax']] as const) {
         if (map[min] && Number(dto[min] ?? before.config[min]) >= Number(dto[max] ?? before.config[max])) throw new BadRequestException('Batas minimum harus lebih kecil daripada maksimum.');
       }
-      // Stop first; a partial write must never resume automatic dosing.
-      if (changes.length || !dto.enabled) {
-        mutationStarted = true;
-        await this.toggle(map.enabled, false);
-      }
+      // Editing a numeric helper does not change the independent mode switch.
       for (const [key, value] of changes) {
         await this.request('/services/input_number/set_value', {entity_id: map[key], value});
         const state = await this.request<State>(`/states/${encodeURIComponent(map[key]!)}`);
-        if (!state.state.trim() || Math.abs(Number(state.state) - value) > 1e-6 || !Number.isFinite(Number(state.state))) throw new BadGatewayException('Parameter belum terkonfirmasi. Otomatis tetap nonaktif; muat ulang dan periksa nilai yang tersimpan.');
-      }
-      if ((this.versions.get(device.id) ?? 0) !== version) throw new ConflictException('Penyimpanan dibatalkan oleh perintah Hentikan. Muat ulang parameter.');
-      if (dto.enabled && (changes.length || !before.config.enabled)) {
-        mutationStarted = true;
-        await this.toggle(map.enabled, true);
-        if ((this.versions.get(device.id) ?? 0) !== version) {
-          await this.toggle(map.enabled, false);
-          throw new ConflictException('Otomatis dihentikan oleh perintah terbaru.');
-        }
+        if (!state.state.trim() || Math.abs(Number(state.state) - value) > 1e-6 || !Number.isFinite(Number(state.state))) throw new BadGatewayException('Parameter belum terkonfirmasi. Muat ulang dan periksa nilai yang tersimpan.');
       }
       return await this.snapshot(map);
-    } catch (error) {
-      if (mutationStarted) {
-        try { await this.toggle(map.enabled, false); }
-        catch { throw new BadGatewayException('Penyimpanan gagal dan mode OFF belum terkonfirmasi. Periksa Home Assistant serta pompa, lalu muat ulang status.'); }
-      }
-      throw error;
     } finally { this.busy.delete(device.id); }
   }
 
   async saveMapping(id: number, dto: HaNutrientsDto) {
-    if (this.mappingBusy || this.busy.size || this.stopping.size) throw new ConflictException('Pemetaan Home Assistant sedang digunakan.');
+    if (this.mappingBusy || this.busy.size) throw new ConflictException('Pemetaan Home Assistant sedang digunakan.');
     this.mappingBusy = true;
     this.busy.add(id);
     try {

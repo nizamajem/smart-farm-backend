@@ -32,14 +32,17 @@ API admin: `PUT /api/home-assistant/devices/:id/nutrients` (JWT admin):
 }
 ```
 
-Status dan perubahan parameter tetap memakai `GET/PUT /api/devices/:id/nutrients/automatic`, dengan pemeriksaan kepemilikan perangkat. Status HA mengembalikan `source: "home_assistant"`, `config`, `parameters`, dan `limits`. Klien mengirim hanya parameter yang diedit agar perubahan HA pada parameter lain tidak tertimpa. Pengaturan lokal backend tidak ditimpa dengan salinan parameter HA.
+Status dan perubahan parameter memakai `GET/PUT /api/devices/:id/nutrients/automatic`, dengan pemeriksaan kepemilikan perangkat. Status HA mengembalikan `source: "home_assistant"`, `config`, `parameters`, dan `limits`. Klien mengirim hanya parameter yang diedit agar perubahan HA pada parameter lain tidak tertimpa. Pengaturan lokal backend tidak ditimpa dengan salinan parameter HA.
+
+Saklar otomatis memakai `GET/PUT /api/devices/:id/nutrients/automatic/mode`. PUT cukup mengirim `{"enabled": true}` atau `{"enabled": false}`. Endpoint ini hanya membaca/menulis boolean yang dipetakan dan memverifikasi nilainya, tanpa memeriksa pompa, sensor, target, jeda, atau saklar integrasi. Endpoint tetap memeriksa login dan kepemilikan greenhouse.
 
 ## Perilaku
 
 - Perubahan langsung di HA dibaca aplikasi setiap 2 detik selama halaman aktif. Isian yang sedang diedit tetap dipertahankan hingga disimpan; parameter lain mengikuti HA.
-- Saat mengubah parameter, backend mematikan boolean otomatis terlebih dahulu, menulis nilai dengan `input_number.set_value`, lalu membaca balik nilai tersebut. Otomatis diaktifkan kembali hanya jika semua penulisan terkonfirmasi dan pengguna meminta mode aktif.
-- Bila sebagian penulisan gagal, parameter yang sempat tersimpan tetap ada di HA dan mode otomatis tidak diaktifkan kembali. Aplikasi membaca ulang keadaan nyata; pengguna dapat memperbaiki lalu menyimpan ulang.
-- Bila HA tidak tersedia, aplikasi menonaktifkan simpan/ubah mode sampai dimuat ulang. Tidak ada fallback dosing otomatis ke backend.
+- Mengubah parameter hanya menulis helper angka tersebut dengan `input_number.set_value`, lalu membaca balik nilainya. Posisi saklar otomatis tidak diubah saat menyimpan angka.
+- Bila sebagian penulisan angka gagal, nilai yang sudah tersimpan tetap ada dan saklar otomatis mempertahankan posisinya. Aplikasi membaca ulang keadaan nyata; pengguna dapat memperbaiki lalu menyimpan ulang.
+- Bila parameter angka tidak tersedia, simpan angka dinonaktifkan. Saklar otomatis tetap dapat diubah selama helper boolean dapat dijangkau. Isian angka yang belum valid dan pompa yang sedang ON tidak menghalangi saklar otomatis.
+- Mode yang ditampilkan mengikuti helper boolean HA. Logika dosing sepenuhnya milik otomatisasi HA. Jika helper boolean tidak dapat dijangkau, aplikasi menampilkan status belum terkonfirmasi dan tidak berpura-pura berhasil. Tidak ada fallback dosing otomatis ke backend.
 - Kontrol manual pompa mematikan boolean otomatis HA sebelum mengambil alih. Tombol Hentikan mematikan mode HA serta mengirim OFF ke relay. ON dosing terkalibrasi dari endpoint lama ditolak untuk panel yang sudah memakai HA.
 - Otomatisasi yang berjalan di HA harus menggunakan keempat helper ini dan menghentikan proses/pompa ketika boolean otomatis menjadi OFF. Integrasi ini tidak membuat atau mengganti YAML otomatisasi HA. Pengaturan pengadukan adalah jeda otomatisasi HA, bukan saklar motor pengaduk baru.
 - Durasi dosis aplikasi tetap 1–60 detik, waktu pengadukan 1–3600 detik, target TDS 1–10000 ppm, dengan validasi tambahan min/max/step milik helper HA. Durasi menggunakan detik. Mode backend lama mempertahankan jeda minimum 60 detik.

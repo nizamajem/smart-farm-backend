@@ -23,6 +23,16 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
     return {source: 'backend', ...this.status(d)};
   }
 
+  async mode(d: Device) {
+    if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+    return this.haNutrients.mode(d);
+  }
+
+  async setMode(d: Device, enabled: boolean) {
+    if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+    return this.haNutrients.setMode(d, enabled);
+  }
+
   private async circulationReady(d: Device): Promise<boolean> {
     try { return await this.accessories.circulationRunning(d); }
     catch { return false; }

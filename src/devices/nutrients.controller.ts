@@ -1,5 +1,5 @@
 import { AutomaticNutrientsService } from './automatic-nutrients.service';
-import { AutomaticNutrientsDto } from './automatic-nutrients';
+import { AutomaticNutrientsDto, AutomaticNutrientModeDto } from './automatic-nutrients';
 import { Body, Controller, Get, Param, ParseIntPipe, Post, Put, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsIn, IsNumber, IsString, IsOptional, IsInt, MaxLength, Matches, Max, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
@@ -51,6 +51,10 @@ export class PhDoseDto extends PhPlanDto {
 @UseGuards(JwtAuthGuard)
 export class NutrientsController {
   constructor(private readonly devices: DevicesService, private readonly nutrients: NutrientsService, private readonly automatic: AutomaticNutrientsService) {}
+  @Get('automatic/mode')
+  async automaticMode(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) { return this.automatic.mode(await this.devices.getOwned(user, id)); }
+  @Put('automatic/mode')
+  async automaticModeSave(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: AutomaticNutrientModeDto) { return this.automatic.setMode(await this.devices.getOwned(user, id), dto.enabled); }
   @Get('automatic')
   async automaticStatus(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) { return this.automatic.current(await this.devices.getOwned(user, id)); }
   @Put('automatic')

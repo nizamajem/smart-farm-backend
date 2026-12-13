@@ -6,6 +6,9 @@ export class NutrientRange {
   @IsOptional() @IsNumber() @Min(0.01) @Max(13.99) phMin?: number;
   @IsOptional() @IsNumber() @Min(0.01) @Max(13.99) phMax?: number;
 }
+export class AutomaticNutrientModeDto {
+  @IsBoolean() enabled: boolean;
+}
 export class HstStage extends NutrientRange {
   @IsInt() @Min(0) @Max(3650) fromDay: number;
   @IsInt() @Min(0) @Max(3650) toDay: number;
