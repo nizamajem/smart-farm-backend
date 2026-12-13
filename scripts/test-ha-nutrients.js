@@ -7,6 +7,7 @@ const {User} = require('../dist/users/user.entity');
 const {HaNutrientsService} = require('../dist/home-assistant/ha-nutrients.service');
 const {HaRelayService} = require('../dist/home-assistant/ha-relay.service');
 const {AutomaticNutrientsService} = require('../dist/devices/automatic-nutrients.service');
+const {NutrientsService} = require('../dist/devices/nutrients.service');
 
 test('HA owns nutrient parameters, bidirectional reads, guarded writes and manual takeover', async t => {
   const originalFetch = global.fetch;
@@ -96,6 +97,12 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       await ha.save(d,{enabled:true});
       assert.equal(states.get(map.settleSeconds).state,'300');assert.ok(!calls.some(c=>c.path.endsWith('set_value')));
     });
+    await t.test('mode OFF is sent even when integration is disabled and a numeric helper is unavailable',async()=>{
+      states.get(map.enabled).state='on';states.get(map.targetPpm).state='unavailable';allowed=false;
+      await assert.rejects(automatic.save(d.id,{enabled:false}),/belum tersedia/);
+      assert.equal(states.get(map.enabled).state,'off','failed parameter read cannot prevent sending OFF');
+      states.get(map.targetPpm).state='900';allowed=true;
+    });
     await t.test('manual takeover disables HA before either A/B ON and blocks automatic while manual runs',async()=>{
       calls.length=0;
       await relays.manualSwitch(d.id,1,'ON');
@@ -117,18 +124,24 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       assert.equal(states.get(map.targetPpm).state,originalGh1);
       await assert.rejects(ha.save(gh2,{enabled:false,targetPh:6.1}),/belum dipetakan/);
     });
-    await t.test('OFF overrides a delayed save ON and concurrent writes are rejected',async()=>{
+    await t.test('OFF overrides a delayed ON even while the automatic service save lock is held',async()=>{
       let release;
       holdOn=new Promise(resolve=>{release=resolve;});
       const entered=new Promise(resolve=>{enteredOn=resolve;});
-      const saving=ha.save(d,{enabled:true});
+      const saving=automatic.save(d.id,{enabled:true});
       const outcome=saving.then(()=>null,error=>error);
       await entered;
-      await assert.rejects(ha.save(d,{enabled:false}),/sedang disimpan/);
-      await ha.disable(d);release();
+      const off=await automatic.save(d.id,{enabled:false});
+      assert.equal(off.config.enabled,false);
+      release();
       assert.ok(await outcome);assert.equal(states.get(map.enabled).state,'off');holdOn=undefined;
     });
     await t.test('mapping changes require OFF and do not enable the local scheduler',async()=>{
+      const nutrients=new NutrientsService(devices,{},relays,ha);
+      states.get(map.enabled).state='on';states.get('switch.a').state='on';states.get('switch.b').state='on';
+      await Promise.all([nutrients.stop(d.id),nutrients.stopPh(d.id)]);
+      assert.equal(states.get(map.enabled).state,'off','both existing stop endpoints disable the HA helper');
+      assert.equal(states.get('switch.a').state,'off');assert.equal(states.get('switch.b').state,'off');
       states.get(map.enabled).state='on';await assert.rejects(ha.saveMapping(d.id,{enabled:''}),/Matikan otomatis/);
       states.get(map.enabled).state='off';
       const result=await ha.saveMapping(d.id,{enabled:''});assert.equal(result.haNutrients,null);

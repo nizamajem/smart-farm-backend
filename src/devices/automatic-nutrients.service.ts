@@ -38,6 +38,13 @@ export class AutomaticNutrientsService implements OnModuleInit, OnModuleDestroy 
       state:d.automaticState,hst:null,targets:c?nutrientRange(c):null,history:[]};
   }
   async save(id:number, config:AutomaticNutrientsDto) {
+    if (config.enabled === false) {
+      const device = await this.devices.findOneByOrFail({id});
+      if (device.haNutrients) {
+        if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+        return this.haNutrients.save(device, config);
+      }
+    }
     if (this.locks.has(id)) throw new ConflictException('Evaluasi otomatis sedang berjalan. Coba lagi sebentar.');
     this.locks.add(id);
     try {

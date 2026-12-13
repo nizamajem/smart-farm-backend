@@ -99,6 +99,12 @@ export class HaNutrientsService {
   }
 
   async save(device: Device, dto: AutomaticNutrientsDto) {
+    // OFF must not depend on numeric helpers, integration enablement, or a save lock.
+    // It also invalidates an in-flight ON via disable's version counter.
+    if (dto.enabled === false && HA_NUTRIENT_NUMBERS.every(key => dto[key] === undefined)) {
+      await this.disable(device);
+      return this.status(device);
+    }
     if (this.mappingBusy || this.busy.has(device.id) || this.stopping.has(device.id)) throw new ConflictException('Pengaturan Home Assistant sedang disimpan.');
     this.busy.add(device.id);
     const version = this.versions.get(device.id) ?? 0;
