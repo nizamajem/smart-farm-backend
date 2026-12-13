@@ -6,6 +6,7 @@ import { RelayCommand } from './relay-command.entity';
 import { HaRelayService, MAX_MIX_ON_MS, MAX_PH_ON_MS } from '../home-assistant/ha-relay.service';
 import type { MixDto, RecipeDto, PumpCalibrationDto, PhDoseDto } from './nutrients.controller';
 import { HaNutrientsService } from '../home-assistant/ha-nutrients.service';
+import { PhAutomationSettingsDto } from './ph-automation';
 
 @Injectable()
 export class NutrientsService implements OnModuleInit, OnModuleDestroy {
@@ -28,6 +29,23 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
     }
   }
   status(device: Device) { return { recipe: device.nutrientRecipe && 'version' in device.nutrientRecipe && device.nutrientRecipe.version === 2 ? device.nutrientRecipe : null, legacyRecipe: !!device.nutrientRecipe && !('version' in device.nutrientRecipe), pumps: device.dosingPumps || {}, mix: device.lastMix, phDose: device.lastPhDose }; }
+
+  phAutomationStatus(device: Device) {
+    return {
+      settings: device.phAutomationDraft ?? null,
+      configured: false, enabled: false, status: 'not_configured',
+      message: 'Belum diatur. Entity dan otomatisasi pH di Home Assistant belum dihubungkan.',
+    };
+  }
+
+  async savePhAutomationDraft(id: number, settings: PhAutomationSettingsDto) {
+    const device = await this.devices.findOneByOrFail({id});
+    if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan otomatisasi pH.');
+    const draft = {targetPh: settings.targetPh, upSeconds: settings.upSeconds,
+      downSeconds: settings.downSeconds, settleSeconds: settings.settleSeconds};
+    await this.devices.update(id, {phAutomationDraft: draft});
+    return this.phAutomationStatus({...device, phAutomationDraft: draft});
+  }
 
   phPlan(device: Device, channel: 'phUp' | 'phDown', ml: number) {
     if (!['phUp', 'phDown'].includes(channel) || !Number.isFinite(ml) || ml < .001 || ml > 1000000) throw new BadRequestException('Pilih pH Up atau pH Down dan isi jumlah ml yang valid');

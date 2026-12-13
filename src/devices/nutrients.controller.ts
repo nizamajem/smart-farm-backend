@@ -7,6 +7,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard, JwtUser } from '../auth/jwt-auth.guard';
 import { DevicesService } from './devices.service';
 import { NutrientsService } from './nutrients.service';
+import { PhAutomationSettingsDto } from './ph-automation';
 
 export class RecipeDto {
   @IsOptional() @IsString() @MaxLength(80) crop?: string;
@@ -51,6 +52,15 @@ export class PhDoseDto extends PhPlanDto {
 @UseGuards(JwtAuthGuard)
 export class NutrientsController {
   constructor(private readonly devices: DevicesService, private readonly nutrients: NutrientsService, private readonly automatic: AutomaticNutrientsService) {}
+  @Get('ph/automatic')
+  async phAutomaticStatus(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) {
+    return this.nutrients.phAutomationStatus(await this.devices.getOwned(user, id));
+  }
+  @Put('ph/automatic')
+  async phAutomaticSave(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: PhAutomationSettingsDto) {
+    await this.devices.getOwned(user, id);
+    return this.nutrients.savePhAutomationDraft(id, dto);
+  }
   @Get('automatic/mode')
   async automaticMode(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) { return this.automatic.mode(await this.devices.getOwned(user, id)); }
   @Put('automatic/mode')

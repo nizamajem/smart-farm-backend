@@ -49,6 +49,9 @@ export class Device {
   @Column('simple-json', { nullable: true })
   haNutrients: import('../home-assistant/ha-nutrients').HaNutrientMap | null;
 
+  @Column('simple-json', { nullable: true })
+  phAutomationDraft: import('./ph-automation').PhAutomationSettingsDto | null;
+
   @Column({ type: 'varchar', nullable: true })
   haMcbEntity: string | null;
 
