@@ -193,6 +193,27 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       await relays.manualSwitch(d.id,1,'ON');
       assert.equal(states.get(phMap.phEnabled).state,'off','manual takeover also disables pH');
       await relays.manualSwitch(d.id,1,'OFF');
+      add('switch.ph_up','off');add('switch.ph_down','off');
+      await devices.update(d.id,{haRelays:{...d.haRelays,relay3:'switch.ph_up',relay4:'switch.ph_down'}});
+      d=await devices.findOneByOrFail({id:d.id});
+      states.get(phMap.phRunSeconds).state='1';
+      for (const [relay,entity] of [[3,'switch.ph_up'],[4,'switch.ph_down']]) {
+        await ha.setMode(d,true,'ph');
+        calls.length=0;
+        const live=await relays.manualSwitch(d.id,relay,'ON');
+        assert.equal(live.find(s=>s.relay===relay).state,'on');
+        assert.equal(states.get(phMap.phEnabled).state,'off');
+        assert.equal(states.get(map.enabled).state,'off');
+        const onIndex=calls.findIndex(c=>c.entity_id===entity&&c.path.endsWith('/turn_on'));
+        assert.ok(calls.findIndex(c=>c.entity_id===phMap.phEnabled&&c.path.endsWith('/turn_off'))<onIndex);
+        const count=calls.length;
+        await new Promise(resolve=>setTimeout(resolve,1100));
+        const status=await relays.status(d);
+        assert.equal(status.find(s=>s.relay===relay).state,'on','manual pH ignores the 1-second automatic dose duration');
+        assert.equal(calls.length,count,'manual ON does not schedule any subsequent OFF');
+        await relays.manualSwitch(d.id,relay,'OFF');
+        assert.equal(states.get(entity).state,'off');
+      }
       await ha.setMode(d,true,'ph');
       failEntity=map.enabled;
       await assert.rejects(ha.disable(d));

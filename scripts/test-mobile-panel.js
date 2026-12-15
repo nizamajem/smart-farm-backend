@@ -56,6 +56,22 @@ test('persistent manual relay switches, shared ownership-filtered history and re
       assert.deepEqual(calls.filter(c=>['switch.a','switch.b'].includes(c.id)&&c.on).map(c=>c.id).sort(),['switch.a','switch.b']);
       assert.ok([...states.values()].every(state=>state==='off'));
     });
+    for (const relay of [3, 4]) await t.test(`manual pH relay ${relay} stays ON until explicit OFF`, async () => {
+      const entity=mapping[`relay${relay}`];
+      await repo.update(a.id,{automaticNutrients:{enabled:true,phEnabled:true,phDoseMl:1}});
+      const result=await relays.manualSwitch(a.id,relay,'ON');
+      assert.equal(result.find(s=>s.relay===relay).state,'on');
+      const count=calls.length;
+      await new Promise(resolve=>setTimeout(resolve,3100));
+      for (let i=0;i<3;i++) {
+        const status=await relays.status(await repo.findOneByOrFail({id:a.id}));
+        assert.equal(status.find(s=>s.relay===relay).state,'on');
+      }
+      assert.equal(calls.length,count,'status refresh and old pulse duration never send OFF');
+      assert.equal((await repo.findOneByOrFail({id:a.id})).automaticNutrients.enabled,false);
+      await relays.manualSwitch(a.id,relay,'OFF');
+      assert.equal(states.get(entity),'off');
+    });
     await t.test('manual A/B failure turns both OFF and never reports partial success', async () => {
       failBOn = true;
       await assert.rejects(relays.manualSwitch(a.id, 1, 'ON'));
