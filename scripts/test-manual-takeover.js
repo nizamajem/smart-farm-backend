@@ -9,7 +9,7 @@ const {HaRelayService}=require('../dist/home-assistant/ha-relay.service');
 const {NutrientsService}=require('../dist/devices/nutrients.service');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-test('manual pH takes over active automatic A/B; OFF overrides an in-flight manual ON',async()=>{
+test('manual pH requires automation OFF; OFF overrides an in-flight manual ON',async()=>{
  const oldFetch=global.fetch,oldBase=process.env.HA_BASE_URL,oldToken=process.env.HA_TOKEN;
  process.env.HA_BASE_URL='http://ha.invalid';process.env.HA_TOKEN='test';
  const db=new DataSource({...databaseOptions(),database:':memory:'});await db.initialize();await db.runMigrations();
@@ -37,6 +37,12 @@ test('manual pH takes over active automatic A/B; OFF overrides an in-flight manu
    await nutrients.start(d.id,{liters:1,newWater:false,mode:'correction',requestId:'auto-takeover',calibrationKey:''},owner.id,true);
    for(let i=0;i<100&&states.get('switch.b')!=='on';i++)await wait(5);
    assert.equal(states.get('switch.a'),'on');assert.equal(states.get('switch.b'),'on');
+   const beforeBlocked=calls.length;
+   await assert.rejects(relays.manualSwitch(d.id,3,'ON'),/Otomatis sedang berjalan/);
+   await assert.rejects(relays.manualSwitch(d.id,3,'OFF'),/Otomatis sedang berjalan/);
+   assert.equal(calls.length,beforeBlocked,'blocked manual ON must not mutate mode or pumps');
+   assert.equal((await devices.findOneByOrFail({id:d.id})).automaticNutrients.enabled,true);
+   await devices.update(d.id,{automaticNutrients:{enabled:false,abRunSeconds:60}});
    const status=await relays.manualSwitch(d.id,3,'ON');
    assert.equal(status.find(s=>s.relay===3).state,'on');
    assert.equal(states.get('switch.a'),'off');assert.equal(states.get('switch.b'),'off');

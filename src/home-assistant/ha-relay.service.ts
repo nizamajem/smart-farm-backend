@@ -230,7 +230,11 @@ export class HaRelayService implements OnModuleDestroy {
     const device = await this.devices.findOneByOrFail({id: deviceId});
     if (device.haNutrients) {
       if (!this.haNutrients) throw new ServiceUnavailableException('Kontrol Home Assistant belum tersedia.');
-      if (action === 'ON') return this.haNutrients.manual(device, () => this.manualSwitchLocal(deviceId, relay, action), () => this.manualSwitchLocal(deviceId, relay, 'OFF'));
+      if (action === 'ON') return this.haNutrients.manual(device, () => this.manualSwitchLocal(deviceId, relay, action), () => this.manualSwitchLocal(deviceId, relay, 'OFF'), relay >= 3);
+      if (relay >= 3) {
+        await this.haNutrients.requireManualPhMode(device);
+        return this.manualSwitchLocal(deviceId, relay, action);
+      }
       let failure: unknown;
       try { await this.haNutrients.disable(device); } catch (e) { failure = e; }
       const result = await this.manualSwitchLocal(deviceId, relay, action);
@@ -254,6 +258,7 @@ export class HaRelayService implements OnModuleDestroy {
     try {
       const device = await this.devices.findOneByOrFail({ id: deviceId });
       if (device.growingMedium === 'soil' && action === 'ON') throw new BadRequestException('Media tanah tidak menggunakan pompa nutrisi atau pH.');
+      if (relay >= 3 && !device.haNutrients && device.automaticNutrients?.enabled) throw new ConflictException('Otomatis sedang berjalan. Matikan otomatis terlebih dahulu untuk kontrol manual.');
       if(device.automaticNutrients?.enabled) await this.devices.update(deviceId,{automaticNutrients:{...device.automaticNutrients,enabled:false},automaticState:{...device.automaticState,cycles:device.automaticState?.cycles||0,message:'Kontrol manual digunakan. Otomatis dinonaktifkan.'}});
       // Cancel automatic/timed jobs and await their final OFF before handing over.
       const job=this.mixes.get(deviceId);

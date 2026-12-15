@@ -108,11 +108,18 @@ export class HaNutrientsService {
     if (failed?.status === 'rejected') throw failed.reason;
   }
 
-  async manual<T>(device: Device, send: () => Promise<T>, cancel: () => Promise<unknown>): Promise<T> {
+  async requireManualPhMode(device: Device) {
+    const modes = await Promise.all([this.mode(device), ...(device.haNutrients?.phEnabled ? [this.mode(device, 'ph')] : [])]);
+    if (modes.some(mode => mode.config.enabled)) throw new ConflictException('Otomatis sedang berjalan. Matikan otomatis terlebih dahulu untuk kontrol manual.');
+  }
+
+  async manual<T>(device: Device, send: () => Promise<T>, cancel: () => Promise<unknown>, requireAutomaticOff = false): Promise<T> {
     if (this.mappingBusy || this.busy.has(device.id)) throw new ConflictException('Kontrol Home Assistant sedang digunakan.');
     this.busy.add(device.id);
     try {
-      await this.disable(device);
+      if (requireAutomaticOff) {
+        await this.requireManualPhMode(device);
+      } else await this.disable(device);
       const mode = await this.mode(device);
       const version = this.versions.get(device.id) ?? 0;
       if (mode.config.enabled) throw new ConflictException('Kontrol manual dibatalkan oleh perubahan mode terbaru.');

@@ -59,6 +59,10 @@ test('persistent manual relay switches, shared ownership-filtered history and re
     for (const relay of [3, 4]) await t.test(`manual pH relay ${relay} stays ON until explicit OFF`, async () => {
       const entity=mapping[`relay${relay}`];
       await repo.update(a.id,{automaticNutrients:{enabled:true,phEnabled:true,phDoseMl:1}});
+      const blockedCount=calls.length;
+      await assert.rejects(relays.manualSwitch(a.id,relay,'ON'),/Otomatis sedang berjalan/);
+      assert.equal(calls.length,blockedCount);
+      await repo.update(a.id,{automaticNutrients:{enabled:false,phEnabled:true,phDoseMl:1}});
       const result=await relays.manualSwitch(a.id,relay,'ON');
       assert.equal(result.find(s=>s.relay===relay).state,'on');
       const count=calls.length;

@@ -200,12 +200,24 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       for (const [relay,entity] of [[3,'switch.ph_up'],[4,'switch.ph_down']]) {
         await ha.setMode(d,true,'ph');
         calls.length=0;
+        await assert.rejects(relays.manualSwitch(d.id,relay,'ON'),/Otomatis sedang berjalan/);
+        await assert.rejects(relays.manualSwitch(d.id,relay,'OFF'),/Otomatis sedang berjalan/);
+        assert.equal(calls.length,0,'manual pH does not disable automatic mode');
+        assert.equal(states.get(phMap.phEnabled).state,'on');
+        await ha.setMode(d,false,'ph');
+        await ha.setMode(d,true);
+        calls.length=0;
+        await assert.rejects(relays.manualSwitch(d.id,relay,'ON'),/Otomatis sedang berjalan/);
+        assert.equal(calls.length,0,'AB automatic mode also blocks pH ON');
+        await ha.setMode(d,false);
+        calls.length=0;
         const live=await relays.manualSwitch(d.id,relay,'ON');
         assert.equal(live.find(s=>s.relay===relay).state,'on');
         assert.equal(states.get(phMap.phEnabled).state,'off');
         assert.equal(states.get(map.enabled).state,'off');
         const onIndex=calls.findIndex(c=>c.entity_id===entity&&c.path.endsWith('/turn_on'));
-        assert.ok(calls.findIndex(c=>c.entity_id===phMap.phEnabled&&c.path.endsWith('/turn_off'))<onIndex);
+        assert.ok(onIndex>=0);
+        assert.ok(!calls.some(c=>c.entity_id===phMap.phEnabled||c.entity_id===map.enabled),'manual ON leaves both mode helpers untouched');
         const count=calls.length;
         await new Promise(resolve=>setTimeout(resolve,1100));
         const status=await relays.status(d);
