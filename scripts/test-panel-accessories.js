@@ -63,6 +63,39 @@ test('settings report the exact conflicting MCB and persist a corrected mapping 
   } finally {await db.destroy();}
 });
 
+test('mapping can change or clear active controls without ON/OFF commands', async () => {
+  const db=new DataSource({...databaseOptions(),database:':memory:'});
+  await db.initialize();await db.runMigrations();
+  try {
+    const owner=await db.getRepository(User).save({name:'Test',email:'active-remap@test.invalid',passwordHash:'unused',role:'user'});
+    const devices=db.getRepository(Device);
+    const original={...defaultAccessories(),plugs:[{name:'Pompa Utama',entity:'switch.old_pump'},{name:'Pompa Sirkulasi',entity:'switch.old_circulation'}],valve:{name:'Valve',entity:'switch.old_valve'},curtain:{name:'Tirai',entity:'switch.old_curtain'}};
+    let d=await devices.save({name:'GH2',ownerId:owner.id,apiKey:'active-remap',relayLabels:[],accessories:original});
+    const service=new PanelAccessoriesService(devices,{});
+    const states=[
+      ['switch.old_pump','on'],['switch.old_circulation','on'],['switch.old_valve','on'],['switch.old_curtain','on'],
+      ['switch.new_pump','off'],['switch.new_circulation','off'],['switch.new_valve','off'],['switch.new_curtain','off'],
+    ].map(([entity_id,state])=>({entity_id,state,attributes:{}}));
+    const before=JSON.stringify(states);
+    let reads=0;
+    service.request=async(path,body)=>{
+      assert.equal(path,'/states');assert.equal(body,undefined,'saving must never actuate any equipment');
+      reads++;return states;
+    };
+    const config={...original,plugs:[{name:'Pompa Utama',entity:'switch.new_pump'},{name:'Pompa Sirkulasi',entity:'switch.new_circulation'}],valve:{name:'Valve',entity:'switch.new_valve'},curtain:{name:'Tirai',entity:'switch.new_curtain'}};
+    const saved=await service.save(d,config);
+    d=await devices.findOneByOrFail({id:d.id});
+    assert.deepEqual(d.accessories,saved);
+    assert.equal(d.accessories.plugs[0].entity,'switch.new_pump');
+    assert.equal(JSON.stringify(states),before,'old active equipment keeps its state');
+    // Clearing all mappings does not depend on the old equipment or HA being reachable.
+    service.request=async()=>{throw Error('Unmapping must not contact HA');};
+    await service.save(d,defaultAccessories());
+    assert.equal(reads,1);
+    assert.equal((await devices.findOneByOrFail({id:d.id})).accessories.plugs[0].entity,'');
+  } finally {await db.destroy();}
+});
+
 test('migration, two plugs, valve, multiple soils and missing readings remain panel scoped', async () => {
   const originalFetch = global.fetch;
   const previous = {HA_BASE_URL:process.env.HA_BASE_URL, HA_TOKEN:process.env.HA_TOKEN};

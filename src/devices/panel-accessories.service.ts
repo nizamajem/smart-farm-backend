@@ -72,10 +72,9 @@ export class PanelAccessoriesService {
       }
       const ids = [...switches, clean.level.status, clean.level.depth,
         ...clean.soils.flatMap(t => [t.moisture, t.temperature]), ...clean.tanks!.map(t => t.entity)].filter((id): id is string => !!id);
-      const previous = [...(device.accessories?.plugs || []), device.accessories?.valve, device.accessories?.curtain].map(p => p?.entity).filter(Boolean);
-      if (ids.length || previous.length) {
+      // Mapping only stores IDs; the previous device state does not block edits.
+      if (ids.length) {
         const states = await this.request('/states');
-        if (previous.some(id => !switches.includes(id!) && states.some(s => s.entity_id === id && s.state === 'on'))) throw new ConflictException('Matikan perangkat sebelum mengganti entity kontrolnya.');
         const missing = ids.filter(id => !states.some(s => s.entity_id === id));
         if (missing.length) throw new BadRequestException(`Entity tidak ditemukan di Home Assistant: ${missing.join(', ')}. Muat ulang daftar entity.`);
       }
