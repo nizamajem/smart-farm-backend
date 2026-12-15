@@ -5,6 +5,7 @@ import { Device } from './device.entity';
 import { PanelAccessoriesService } from './panel-accessories.service';
 import { defaultIrrigation, IrrigationConfig, irrigationActive } from './irrigation';
 import { automationLog } from '../logs/automation-log';
+import { HaIrrigationService } from '../home-assistant/ha-irrigation.service';
 
 @Injectable()
 export class IrrigationService implements OnModuleInit, OnModuleDestroy {
@@ -12,13 +13,23 @@ export class IrrigationService implements OnModuleInit, OnModuleDestroy {
   private stopping=false;
   private locks=new Set<number>();
   private failures=new Set<number>();
-  constructor(@InjectRepository(Device) private devices:Repository<Device>, private accessories:PanelAccessoriesService) {}
+  constructor(@InjectRepository(Device) private devices:Repository<Device>, private accessories:PanelAccessoriesService, private ha?:HaIrrigationService) {}
   onModuleInit() {
     this.timer=setInterval(()=>{void this.tick().catch(()=>{});},5000);
     void this.tick().catch(()=>{});
   }
   onModuleDestroy() {this.stopping=true;clearInterval(this.timer);}
-  status(d:Device) {return {config:d.irrigationAutomation||defaultIrrigation(),state:d.irrigationState||{message:'Penyiraman otomatis nonaktif.'}};}
+  status(d:Device) {
+    if(d.haIrrigation) {
+      if(!this.ha) throw new ConflictException('Kontrol penyiraman HA belum tersedia.');
+      return this.ha.status(d);
+    }
+    return {source:'backend' as const,config:d.irrigationAutomation||defaultIrrigation(),state:d.irrigationState||{message:'Penyiraman otomatis nonaktif.'}};
+  }
+  async mode(d:Device,enabled?:boolean) {
+    if(!d.haIrrigation || !this.ha) throw new BadRequestException('Petakan otomatis penyiraman Home Assistant terlebih dahulu.');
+    return enabled===undefined?this.ha.mode(d):this.ha.setMode(d,enabled);
+  }
   async save(id:number,c:IrrigationConfig) {
     if(this.locks.has(id))throw new ConflictException('Penyiraman sedang diperiksa. Coba lagi sebentar.');
     if(typeof c.enabled!=='boolean' || !['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'].includes(c.timeZone) ||
@@ -40,6 +51,10 @@ export class IrrigationService implements OnModuleInit, OnModuleDestroy {
     try {
       const d=await this.devices.findOneByOrFail({id});
       if(d.growingMedium!=='soil')throw new BadRequestException('Jadwal penyiraman tersedia untuk media tanah.');
+      if(d.haIrrigation) {
+        if(!this.ha) throw new ConflictException('Kontrol penyiraman HA belum tersedia.');
+        return this.ha.save(d,c);
+      }
       const stopPending=!!d.irrigationState?.stopPending || !!d.irrigationAutomation?.enabled && !c.enabled;
       await this.devices.update(id,{irrigationAutomation:{...c,sessions:c.sessions.map(s=>({...s}))},irrigationState:{stopPending,
         message:c.enabled?'Otomatis aktif. Mengikuti jadwal penyiraman.':stopPending?'Menunggu konfirmasi pompa mati.':'Penyiraman otomatis nonaktif.'}});
@@ -50,10 +65,11 @@ export class IrrigationService implements OnModuleInit, OnModuleDestroy {
   async tick() {
     if(this.stopping)return;
     for(const initial of await this.devices.find()) {
-      if((!initial.irrigationAutomation?.enabled && !initial.irrigationState?.stopPending) || this.locks.has(initial.id))continue;
+      if(initial.haIrrigation || (!initial.irrigationAutomation?.enabled && !initial.irrigationState?.stopPending) || this.locks.has(initial.id))continue;
       this.locks.add(initial.id);
       try {
         const d=await this.devices.findOneByOrFail({id:initial.id});
+        if(d.haIrrigation) continue;
         const c=d.irrigationAutomation;
         const on=!!c?.enabled && d.growingMedium==='soil' && irrigationActive(c) && !d.irrigationState?.stopPending;
         const status=await this.accessories.status(d);

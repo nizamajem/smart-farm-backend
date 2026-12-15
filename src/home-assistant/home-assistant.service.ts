@@ -79,7 +79,7 @@ export class HomeAssistantService implements OnModuleInit, OnModuleDestroy {
     return [...new Set([
       ...Object.values(d.haEntities || {}), ...Object.values(d.haRelays || {}), d.haMcbEntity,
       ...Object.values(d.haMcbSensors || {}), ...(d.accessories?.plugs || []).map(p=>p.entity),
-      d.accessories?.valve?.entity, d.accessories?.curtain?.entity,
+      d.accessories?.valve?.entity, d.accessories?.curtain?.entity,d.accessories?.irrigationValve?.entity,
       d.accessories?.level?.status, d.accessories?.level?.depth,
       ...(d.accessories?.soils || []).flatMap(s=>[s.moisture,s.temperature]),
       ...(d.accessories?.tanks || []).map(t=>t.entity),

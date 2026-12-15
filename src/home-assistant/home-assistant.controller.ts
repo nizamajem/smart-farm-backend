@@ -10,6 +10,8 @@ import { HaRelayService } from './ha-relay.service';
 import { DevicesService } from '../devices/devices.service';
 import { HaNutrientsService } from './ha-nutrients.service';
 import { HaNutrientsDto } from './ha-nutrients';
+import { HaIrrigationService } from './ha-irrigation.service';
+import { HaIrrigationMap } from './ha-irrigation';
 
 @Controller('home-assistant')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -21,7 +23,16 @@ export class HomeAssistantController {
     private readonly relays: HaRelayService,
     private readonly devices: DevicesService,
     private readonly haNutrients: HaNutrientsService,
+    private readonly haIrrigation: HaIrrigationService,
   ) {}
+
+  @Put('devices/:id/irrigation')
+  async setIrrigation(@CurrentUser() user:JwtUser,@Param('id',ParseIntPipe) id:number,@Body() dto:HaIrrigationMap,@Client() client:ClientInfo) {
+    await this.devices.getOwned(user,id);
+    const device=await this.haIrrigation.saveMapping(id,dto);
+    await this.activity.action(user.sub,'ha.irrigation-mapping',`Mengubah pemetaan penyiraman untuk "${device.name}"`,{deviceId:id,client});
+    return device;
+  }
 
   @Put('devices/:id/nutrients')
   async setNutrients(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: HaNutrientsDto, @Client() client: ClientInfo) {

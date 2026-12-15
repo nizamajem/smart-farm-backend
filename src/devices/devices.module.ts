@@ -16,11 +16,12 @@ import { AutomaticBlowerService } from './automatic-blower.service';
 import { IrrigationService } from './irrigation.service';
 import { IrrigationController } from './irrigation.controller';
 import { HaNutrientsService } from '../home-assistant/ha-nutrients.service';
+import { HaIrrigationService } from '../home-assistant/ha-irrigation.service';
 
 @Module({
   imports: [TypeOrmModule.forFeature([Device, SensorReading, RelayCommand])],
   controllers: [DevicesController, NutrientsController, AutomaticBlowerController, IrrigationController],
-  providers: [HaNutrientsService,IrrigationService,AutomaticBlowerService,AutomaticNutrientsService,PanelAccessoriesService, DevicesService, DeviceEvents, HaRelayService, NutrientsService],
-  exports: [DevicesService, DeviceEvents, HaRelayService, HaNutrientsService, TypeOrmModule],
+  providers: [HaIrrigationService,HaNutrientsService,IrrigationService,AutomaticBlowerService,AutomaticNutrientsService,PanelAccessoriesService, DevicesService, DeviceEvents, HaRelayService, NutrientsService],
+  exports: [DevicesService, DeviceEvents, HaRelayService, HaNutrientsService, HaIrrigationService, TypeOrmModule],
 })
 export class DevicesModule {}

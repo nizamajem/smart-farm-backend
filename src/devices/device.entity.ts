@@ -68,6 +68,9 @@ export class Device {
   irrigationState: import('./irrigation').IrrigationState | null;
 
   @Column('simple-json', { nullable: true })
+  haIrrigation: import('../home-assistant/ha-irrigation').HaIrrigationMap | null;
+
+  @Column('simple-json', { nullable: true })
   automaticNutrients: import('./automatic-nutrients').AutomaticNutrientsDto | null;
 
   @Column('simple-json', { nullable: true })

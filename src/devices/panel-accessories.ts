@@ -25,6 +25,7 @@ export class TankMapping {
 }
 
 export class PanelAccessories {
+  @IsOptional() @ValidateNested() @Type(() => AccessoryMapping) irrigationValve?: AccessoryMapping;
   @IsOptional() @ValidateNested() @Type(() => AccessoryMapping) curtain?: AccessoryMapping;
   @IsOptional() @IsArray() @ArrayMinSize(3) @ArrayMaxSize(3) @ValidateNested({ each: true }) @Type(() => TankMapping) tanks?: TankMapping[];
   @IsArray() @ArrayMinSize(2) @ArrayMaxSize(2) @ValidateNested({ each: true }) @Type(() => AccessoryMapping)
@@ -36,7 +37,7 @@ export class PanelAccessories {
 }
 
 export class AccessoryCommand {
-  @IsIn(['plug1', 'plug2', 'valve', 'curtain']) key: 'plug1' | 'plug2' | 'valve' | 'curtain';
+  @IsIn(['plug1', 'plug2', 'valve', 'irrigationValve', 'curtain']) key: 'plug1' | 'plug2' | 'valve' | 'irrigationValve' | 'curtain';
   @IsIn(['ON', 'OFF']) action: 'ON' | 'OFF';
 }
 

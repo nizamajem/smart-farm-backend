@@ -67,6 +67,7 @@ export class DevicesService {
     if (user.role !== 'admin') throw new ForbiddenException('Hanya admin yang dapat mengubah media tanam.');
     if (!['soil', 'hydroponic'].includes(growingMedium)) throw new BadRequestException('Media tanam tidak valid.');
     const device = await this.getOwned(user, id);
+    if(device.haIrrigation && growingMedium!==device.growingMedium) throw new BadRequestException('Lepas pemetaan penyiraman Home Assistant sebelum mengganti media tanam.');
     if (device.haNutrients && growingMedium !== device.growingMedium) throw new BadRequestException('Matikan otomatis dan lepas pemetaan AB mix Home Assistant sebelum mengganti media tanam.');
     await this.devices.update(id, {growingMedium, ...(growingMedium !== 'soil' && device.irrigationAutomation ? {
       irrigationAutomation:{...device.irrigationAutomation,enabled:false},
