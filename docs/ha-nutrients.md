@@ -11,7 +11,7 @@ Home Assistant menjadi sumber parameter dan menjalankan otomatisasi. Backend han
 | Durasi dosis A+B | `input_number.gh1_durasi_dosis_ab` | `input_number.gh2_durasi_dosis_ab` |
 | Waktu pengadukan | `input_number.gh1_waktu_pengadukan_ab` | `input_number.gh2_waktu_pengadukan_ab` |
 
-Entity di atas diberikan pemilik greenhouse. Tidak ada entity pH dalam pemetaan ini; aplikasi menyembunyikan pengaturan target pH. Pemetaan opsional target pH atau min–maks tersedia untuk otomatisasi HA yang sudah mendukungnya.
+Entity di atas diberikan pemilik greenhouse. Keempat entity AB Mix di atas tidak mencakup pH; aplikasi menyembunyikan pengaturan target pH. Pemetaan opsional target pH atau min–maks tersedia untuk otomatisasi HA yang sudah mendukungnya.
 
 Kolom **Min Target TDS** di aplikasi memakai nilai tunggal helper HA secara langsung (`targetPpm` pada API). Contoh: nilai HA 500 tampil 500; saat pengguna menyimpan 520, `input_number.gh1_target_tds` ditulis 520. Nilai ini tidak dihitung rata-rata dengan Max Target TDS. Untuk pemetaan empat entity GH1/GH2 di atas, kolom Max Target TDS tidak ditampilkan karena tidak memiliki helper HA.
 
@@ -58,3 +58,20 @@ node --test scripts/test-ha-nutrients.js scripts/test-automatic-nutrients.js scr
 ```
 
 Referensi aksi HA: [Input number](https://www.home-assistant.io/integrations/input_number/), [Input boolean](https://www.home-assistant.io/integrations/input_boolean/).
+
+
+## Kontrol pH terpisah
+
+Di Pengaturan perangkat, bagian **Kontrol pH** selalu menampilkan:
+
+- **pH Otomatis (nyala / mati)**: pilih entity `input_boolean` milik sakelar pH di HA.
+- **pH Minimum** dan **pH Maksimum**: pilih dua helper `input_number` yang digunakan otomatisasi pH. Tidak memakai satu target pH.
+- **Durasi dosis pH** dan **Waktu pengadukan pH**: opsional, memakai helper detik khusus pH. Tanpa pemetaan, kedua durasi tidak dapat diedit dari aplikasi.
+
+Gunakan ID entity sebenarnya dari HA; nama tampilan pada dashboard tidak memastikan ID entity. Tombol Isi entity GH1/GH2 mengisi parameter AB Mix dan mempertahankan pilihan pH. Matikan kedua mode otomatis sebelum mengganti atau melepas pemetaan.
+
+API pemetaan tetap `PUT /api/home-assistant/devices/:id/nutrients`, dengan tambahan `phEnabled`, `phMin`, `phMax`, `phRunSeconds`, dan `phSettleSeconds`. Kolom `enabled` tetap khusus AB Mix. Setiap helper harus berbeda, termasuk antara AB Mix dan pH.
+
+Aplikasi membaca/menyimpan rentang melalui `GET/PUT /api/devices/:id/nutrients/ph/automatic`. Sakelar pH memakai `GET/PUT /api/devices/:id/nutrients/ph/automatic/mode`; PUT mengirim `{"enabled": true}` atau `{"enabled": false}`. Sakelar hanya mengakses boolean pH sehingga tetap bekerja saat helper angka tidak tersedia. Menyimpan angka pH tidak mengubah posisi sakelar AB Mix ataupun pH. Kontrol manual dan Hentikan menonaktifkan kedua otomatisasi sebelum mengambil alih.
+
+Otomatisasi HA yang sudah ada tetap menjalankan pompa: pH di bawah minimum memicu pH Up, di atas maksimum memicu pH Down, dan di dalam rentang tidak memerlukan koreksi. Integrasi ini memetakan helper yang sudah dipakai otomatisasi tersebut; tidak membuat otomatisasi HA. Pengaturan lama tanpa pemetaan pH tetap berupa draf yang tidak menjalankan pompa.

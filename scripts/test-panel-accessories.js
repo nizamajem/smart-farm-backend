@@ -22,6 +22,47 @@ test('accessory mapping validates required slots and restricts physical controls
   assert.deepEqual(Object.keys(soil.soils[0]).sort(),['moisture','name','temperature']);
 });
 
+test('settings report the exact conflicting MCB and persist a corrected mapping after reload', async () => {
+  const db = new DataSource({...databaseOptions(),database:':memory:'});
+  await db.initialize();await db.runMigrations();
+  try {
+    const owner=await db.getRepository(User).save({name:'Test',email:'mapping-save@test.invalid',passwordHash:'unused',role:'user'});
+    const devices=db.getRepository(Device);
+    const mcb='switch.green_house_2_mcb_panel_02_1';
+    const main='switch.green_house_2_smartplug_02_1';
+    const circulation='switch.green_house_2_smartplug_02_2';
+    const valve='switch.green_house_2_smart_valve_02';
+    const curtain='switch.gh2_curtain';
+    const d=await devices.save({name:'GH2',ownerId:owner.id,apiKey:'save-test',relayLabels:[],haMcbEntity:mcb});
+    const service=new PanelAccessoriesService(devices,{});
+    const requests=[];
+    service.request=async(path,body)=>{
+      requests.push({path,body});
+      assert.equal(body,undefined,'saving settings must not actuate equipment');
+      return [mcb,main,circulation,valve,curtain].map(entity_id=>({entity_id,state:'off',attributes:{}}));
+    };
+    const config={...defaultAccessories(),plugs:[{name:'Pompa Air Utama',entity:mcb},{name:'Pompa Sirkulasi',entity:circulation}],valve:{name:'Katup Air Tandon',entity:valve},curtain:{name:' Tirai GH2 ',entity:curtain}};
+    await assert.rejects(service.save(d,config),error=>{
+      assert.match(error.message,/switch.green_house_2_mcb_panel_02_1/);
+      assert.match(error.message,/Pompa Air Utama.*MCB di GH2/);
+      return true;
+    });
+    assert.equal((await devices.findOneByOrFail({id:d.id})).accessories,null);
+    config.plugs[0].entity=main;
+    const saved=await service.save(d,config);
+    const reloaded=await devices.findOneByOrFail({id:d.id});
+    assert.deepEqual(reloaded.accessories,saved);
+    assert.equal(reloaded.accessories.curtain.name,'Tirai GH2');
+    assert.equal(reloaded.accessories.plugs[0].entity,main);
+    const status=await service.status(reloaded);
+    assert.equal(status.plugs[0].entityId,main);
+    assert.equal(status.valve.entityId,valve);
+    assert.ok(requests.every(r=>r.path==='/states'));
+    await assert.rejects(service.save(reloaded,{...saved,valve:{...saved.valve,entity:'switch.missing_valve'}}),/switch.missing_valve/);
+    assert.deepEqual((await devices.findOneByOrFail({id:d.id})).accessories,saved,'a failed save preserves previous settings');
+  } finally {await db.destroy();}
+});
+
 test('migration, two plugs, valve, multiple soils and missing readings remain panel scoped', async () => {
   const originalFetch = global.fetch;
   const previous = {HA_BASE_URL:process.env.HA_BASE_URL, HA_TOKEN:process.env.HA_TOKEN};

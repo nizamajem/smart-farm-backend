@@ -52,6 +52,14 @@ export class PhDoseDto extends PhPlanDto {
 @UseGuards(JwtAuthGuard)
 export class NutrientsController {
   constructor(private readonly devices: DevicesService, private readonly nutrients: NutrientsService, private readonly automatic: AutomaticNutrientsService) {}
+  @Get('ph/automatic/mode')
+  async phMode(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) {
+    return this.nutrients.phAutomationMode(await this.devices.getOwned(user, id));
+  }
+  @Put('ph/automatic/mode')
+  async phModeSave(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number, @Body() dto: AutomaticNutrientModeDto) {
+    return this.nutrients.phAutomationMode(await this.devices.getOwned(user, id), dto.enabled);
+  }
   @Get('ph/automatic')
   async phAutomaticStatus(@CurrentUser() user: JwtUser, @Param('id', ParseIntPipe) id: number) {
     return this.nutrients.phAutomationStatus(await this.devices.getOwned(user, id));

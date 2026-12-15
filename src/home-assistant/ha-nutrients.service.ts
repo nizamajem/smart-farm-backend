@@ -11,6 +11,7 @@ const APP_LIMITS: Record<HaNutrientNumber, [number, number]> = {
   targetPpm: [1, 10000], ppmMin: [1, 10000], ppmMax: [1, 10000],
   targetPh: [.01, 13.99], phMin: [.01, 13.99], phMax: [.01, 13.99],
   abRunSeconds: [1, 60], settleSeconds: [1, 3600],
+  phRunSeconds: [1, 60], phSettleSeconds: [1, 3600],
 };
 
 @Injectable()
@@ -18,7 +19,7 @@ export class HaNutrientsService {
   private busy = new Set<number>();
   private mappingBusy = false;
   private versions = new Map<number, number>();
-  private desiredMode = new Map<number, boolean>();
+  private desiredMode = new Map<string, boolean>();
   constructor(@InjectRepository(Device) private devices: Repository<Device>, private settings: SettingsService) {}
 
   private async request<T>(path: string, body?: object): Promise<T> {
@@ -44,14 +45,16 @@ export class HaNutrientsService {
     };
     const enabled = find(map.enabled).state;
     if (!['on', 'off'].includes(enabled)) throw new ServiceUnavailableException('Status otomatis Home Assistant belum terkonfirmasi.');
-    const config: Record<string, number | boolean> = { enabled: enabled === 'on', ppmEnabled: true, phEnabled: !!(map.targetPh || map.phMin) };
+    const phMode = map.phEnabled ? find(map.phEnabled).state : null;
+    if (phMode !== null && !['on', 'off'].includes(phMode)) throw new ServiceUnavailableException('Status otomatis pH belum terkonfirmasi.');
+    const config: Record<string, number | boolean> = { enabled: enabled === 'on', ppmEnabled: true, phEnabled: phMode !== null ? phMode === 'on' : !!(map.targetPh || map.phMin) };
     const limits: Partial<Record<HaNutrientNumber, { min?: number; max?: number; step?: number; stepBase?: number }>> = {};
     for (const key of HA_NUTRIENT_NUMBERS) {
       if (!map[key]) continue;
       const state = find(map[key]!);
       const value = state.state.trim() ? Number(state.state) : NaN;
       if (!Number.isFinite(value)) throw new ServiceUnavailableException(`Nilai ${map[key]} belum valid.`);
-      if (['abRunSeconds', 'settleSeconds'].includes(key) && state.attributes.unit_of_measurement && !['s', 'sec', 'seconds', 'detik'].includes(state.attributes.unit_of_measurement)) throw new BadRequestException('Helper durasi Home Assistant harus memakai satuan detik.');
+      if (['abRunSeconds', 'settleSeconds', 'phRunSeconds', 'phSettleSeconds'].includes(key) && state.attributes.unit_of_measurement && !['s', 'sec', 'seconds', 'detik'].includes(state.attributes.unit_of_measurement)) throw new BadRequestException('Helper durasi Home Assistant harus memakai satuan detik.');
       config[key] = value;
       limits[key] = { min: Math.max(APP_LIMITS[key][0], state.attributes.min ?? APP_LIMITS[key][0]), max: Math.min(APP_LIMITS[key][1], state.attributes.max ?? APP_LIMITS[key][1]), step: state.attributes.step, stepBase: state.attributes.min ?? 0 };
     }
@@ -70,36 +73,47 @@ export class HaNutrientsService {
     if (state.state !== (on ? 'on' : 'off')) throw new BadGatewayException('Mode otomatis Home Assistant belum terkonfirmasi. Muat ulang status.');
   }
 
-  async mode(device: Device) {
+  async mode(device: Device, channel: 'ab' | 'ph' = 'ab') {
     if (!device.haNutrients) throw new BadRequestException('Pemetaan otomatis Home Assistant belum diatur.');
-    const state = await this.request<State>(`/states/${encodeURIComponent(device.haNutrients.enabled)}`);
+    const entity = channel === 'ph' ? device.haNutrients.phEnabled : device.haNutrients.enabled;
+    if (!entity) throw new BadRequestException('Saklar otomatis pH belum dipetakan.');
+    const state = await this.request<State>(`/states/${encodeURIComponent(entity)}`);
     if (!['on', 'off'].includes(state.state)) throw new ServiceUnavailableException('Status otomatis Home Assistant belum tersedia.');
     return {source: 'home_assistant' as const, config: {enabled: state.state === 'on'}};
   }
 
-  async setMode(device: Device, enabled: boolean) {
+  async setMode(device: Device, enabled: boolean, channel: 'ab' | 'ph' = 'ab') {
     if (!device.haNutrients) throw new BadRequestException('Pemetaan otomatis Home Assistant belum diatur.');
+    const entity = channel === 'ph' ? device.haNutrients.phEnabled : device.haNutrients.enabled;
+    if (!entity) throw new BadRequestException('Saklar otomatis pH belum dipetakan.');
+    const modeKey = `${device.id}:${channel}`;
     const version = (this.versions.get(device.id) ?? 0) + 1;
     this.versions.set(device.id, version);
-    this.desiredMode.set(device.id, enabled);
-    await this.toggle(device.haNutrients.enabled, enabled);
+    this.desiredMode.set(modeKey, enabled);
+    await this.toggle(entity, enabled);
     if (this.versions.get(device.id) !== version) {
-      await this.toggle(device.haNutrients.enabled, this.desiredMode.get(device.id) ?? false);
+      await this.toggle(entity, this.desiredMode.get(modeKey) ?? false);
     }
-    return this.mode(device);
+    return this.mode(device, channel);
   }
 
   /** Manual controls must disable the HA controller before taking over any pump. */
   async disable(device: Device) {
     if (!device.haNutrients) return;
-    await this.setMode(device, false);
+    const results = await Promise.allSettled([
+      this.setMode(device, false),
+      ...(device.haNutrients.phEnabled ? [this.setMode(device, false, 'ph')] : []),
+    ]);
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
   }
 
   async manual<T>(device: Device, send: () => Promise<T>, cancel: () => Promise<unknown>): Promise<T> {
     if (this.mappingBusy || this.busy.has(device.id)) throw new ConflictException('Kontrol Home Assistant sedang digunakan.');
     this.busy.add(device.id);
     try {
-      const mode = await this.setMode(device, false);
+      await this.disable(device);
+      const mode = await this.mode(device);
       const version = this.versions.get(device.id) ?? 0;
       if (mode.config.enabled) throw new ConflictException('Kontrol manual dibatalkan oleh perubahan mode terbaru.');
       const result = await send();
@@ -110,6 +124,33 @@ export class HaNutrientsService {
       return result;
     }
     finally { this.busy.delete(device.id); }
+  }
+
+  private phDevice(device: Device): Device {
+    const map = device.haNutrients;
+    if (!map?.phEnabled || !map.phMin || !map.phMax) throw new BadRequestException('Petakan saklar pH Otomatis, pH Minimum, dan pH Maksimum terlebih dahulu.');
+    return {...device, haNutrients: {enabled: map.phEnabled, phMin: map.phMin, phMax: map.phMax,
+      ...(map.phRunSeconds ? {phRunSeconds: map.phRunSeconds} : {}),
+      ...(map.phSettleSeconds ? {phSettleSeconds: map.phSettleSeconds} : {})}};
+  }
+
+  async phStatus(device: Device) {
+    const live = await this.status(this.phDevice(device));
+    return {source: live.source, configured: true, enabled: live.config.enabled, status: 'configured',
+      settings: {phMin: live.config.phMin, phMax: live.config.phMax,
+        ...(live.config.phRunSeconds !== undefined ? {upSeconds: live.config.phRunSeconds, downSeconds: live.config.phRunSeconds} : {}),
+        ...(live.config.phSettleSeconds !== undefined ? {settleSeconds: live.config.phSettleSeconds} : {})},
+      message: live.config.enabled ? 'Otomatis pH aktif di Home Assistant.' : 'Otomatis pH nonaktif.'};
+  }
+
+  async savePh(device: Device, settings: {phMin?: number; phMax?: number; upSeconds?: number; downSeconds?: number; settleSeconds?: number; targetPh?: number}) {
+    if (settings.targetPh !== undefined) throw new BadRequestException('Gunakan pH minimum dan maksimum.');
+    if (settings.downSeconds !== undefined && settings.downSeconds !== settings.upSeconds) throw new BadRequestException('Durasi pH Up dan Down harus sama.');
+    const dto = {phMin: settings.phMin, phMax: settings.phMax,
+      phRunSeconds: settings.upSeconds, phSettleSeconds: settings.settleSeconds};
+    if (Object.values(dto).every(v => v === undefined)) throw new BadRequestException('Isi parameter pH yang ingin diubah.');
+    await this.save(this.phDevice(device), dto as AutomaticNutrientsDto);
+    return this.phStatus(device);
   }
 
   async save(device: Device, dto: AutomaticNutrientsDto) {
@@ -159,10 +200,13 @@ export class HaNutrientsService {
       if (device.growingMedium === 'soil') throw new BadRequestException('Pemetaan AB mix hanya untuk greenhouse hidroponik.');
       if (device.automaticNutrients?.enabled || device.lastMix?.status === 'running' || device.lastPhDose?.status === 'running') throw new ConflictException('Matikan otomatis dan hentikan dosing sebelum mengubah pemetaan.');
       if (device.haNutrients && (await this.request<State>(`/states/${encodeURIComponent(device.haNutrients.enabled)}`)).state !== 'off') throw new ConflictException('Matikan otomatis di Home Assistant sebelum mengubah pemetaan.');
-      const entries = Object.entries(dto).filter(([key, value]) => ['enabled', ...HA_NUTRIENT_NUMBERS].includes(key) && !!value);
+      if (device.haNutrients?.phEnabled && (await this.mode(device, 'ph')).config.enabled) throw new ConflictException('Matikan otomatis pH di Home Assistant sebelum mengubah pemetaan.');
+      const entries = Object.entries(dto).filter(([key, value]) => ['enabled', 'phEnabled', ...HA_NUTRIENT_NUMBERS].includes(key) && !!value);
       const map: HaNutrientMap | null = entries.length ? Object.fromEntries(entries) as HaNutrientMap : null;
       if (map) {
         if (!map.enabled || !/^input_boolean\.[a-z0-9_]+$/.test(map.enabled) || !map.abRunSeconds || !map.settleSeconds) throw new BadRequestException('Pilih saklar otomatis, durasi dosis, dan waktu pengadukan.');
+        if (map.phEnabled && (!/^input_boolean\.[a-z0-9_]+$/.test(map.phEnabled) || !map.phMin || !map.phMax || map.targetPh)) throw new BadRequestException('Otomatis pH memakai saklar sendiri serta pH minimum dan maksimum.');
+        if ((map.phRunSeconds || map.phSettleSeconds) && !map.phEnabled) throw new BadRequestException('Petakan saklar otomatis pH sebelum durasi pH.');
         for (const key of HA_NUTRIENT_NUMBERS) if (map[key] && !/^input_number\.[a-z0-9_]+$/.test(map[key]!)) throw new BadRequestException('Parameter angka harus memakai input_number.');
         for (const [target, min, max, required] of [['targetPpm','ppmMin','ppmMax',true], ['targetPh','phMin','phMax',false]] as const) {
           if (!!map[min] !== !!map[max] || (map[target] && (map[min] || map[max])) || (required && !map[target] && !map[min])) throw new BadRequestException('Pilih satu target atau sepasang batas min–maks untuk TDS/pH.');

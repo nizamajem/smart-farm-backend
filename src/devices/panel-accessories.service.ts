@@ -43,7 +43,7 @@ export class PanelAccessoriesService {
       if (!config.level || !config.valve) throw new BadRequestException('Lengkapi pengaturan level air dan valve.');
       // Rebuild only fields supported by each device type.
       const clean: PanelAccessories = {
-        curtain: { name: 'Tirai GH', entity: config.curtain?.entity || '' },
+        curtain: { name: config.curtain?.name?.trim() || 'Tirai GH', entity: config.curtain?.entity || '' },
         tanks: (config.tanks || defaultTanks()).map(t => ({ key: t.key, entity: t.entity || '', mode: t.mode, ...(t.mode === 'calibrated' ? {emptyValue: t.emptyValue, fullValue: t.fullValue} : {}) })),
       plugs: config.plugs.map(p => ({ name: p.name.trim(), entity: p.entity || '' })),
         valve: { name: config.valve.name.trim(), entity: config.valve.entity || '' },
@@ -55,19 +55,29 @@ export class PanelAccessoriesService {
       for (const tank of clean.tanks!) {
         if (tank.mode === 'calibrated' && (!Number.isFinite(tank.emptyValue) || !Number.isFinite(tank.fullValue) || tank.emptyValue === tank.fullValue)) throw new BadRequestException('Isi nilai kosong dan penuh yang berbeda untuk kalibrasi tandon.');
       }
-      const switches = [...clean.plugs, clean.valve, clean.curtain!].map(p => p.entity).filter(Boolean) as string[];
-      if (new Set(switches).size !== switches.length) throw new BadRequestException('Pilih entity berbeda untuk setiap kontrol.');
+      const controls = [...clean.plugs, clean.valve, clean.curtain!];
+      const switches = controls.map(p => p.entity).filter(Boolean) as string[];
+      const duplicate = switches.find((id, i) => switches.indexOf(id) !== i);
+      if (duplicate) throw new BadRequestException(`Entity ${duplicate} dipakai oleh ${controls.filter(p => p.entity === duplicate).map(p => p.name).join(' dan ')}. Pilih entity berbeda untuk setiap kontrol.`);
       const all = await this.devices.find();
-      const used = all.flatMap(d => [...Object.values(d.haRelays || {}), d.haMcbEntity,
-        ...(d.id === device.id ? [] : [...(d.accessories?.plugs || []).map(p => p.entity), d.accessories?.valve?.entity, d.accessories?.curtain?.entity])]);
-      if (switches.some(id => used.includes(id))) throw new BadRequestException('Entity kontrol sudah digunakan. Pilih entity lain.');
+      const used = all.flatMap(d => [
+        ...Object.entries(d.haRelays || {}).map(([key, entity]) => ({entity, label:`${key} di ${d.name}`})),
+        {entity:d.haMcbEntity, label:`MCB di ${d.name}`},
+        ...(d.id === device.id ? [] : [...(d.accessories?.plugs || []), d.accessories?.valve, d.accessories?.curtain]
+          .map(p => ({entity:p?.entity, label:`${p?.name} di ${d.name}`}))),
+      ]);
+      for (const control of controls) {
+        const conflict = control.entity && used.find(p => p.entity === control.entity);
+        if (conflict) throw new BadRequestException(`Entity ${control.entity} untuk ${control.name} sudah digunakan oleh ${conflict.label}. Pilih entity lain atau lepas pemetaan sebelumnya.`);
+      }
       const ids = [...switches, clean.level.status, clean.level.depth,
         ...clean.soils.flatMap(t => [t.moisture, t.temperature]), ...clean.tanks!.map(t => t.entity)].filter((id): id is string => !!id);
       const previous = [...(device.accessories?.plugs || []), device.accessories?.valve, device.accessories?.curtain].map(p => p?.entity).filter(Boolean);
       if (ids.length || previous.length) {
         const states = await this.request('/states');
         if (previous.some(id => !switches.includes(id!) && states.some(s => s.entity_id === id && s.state === 'on'))) throw new ConflictException('Matikan perangkat sebelum mengganti entity kontrolnya.');
-        if (ids.some(id => !states.some(s => s.entity_id === id))) throw new BadRequestException('Ada entity yang tidak ditemukan. Muat ulang daftar entity.');
+        const missing = ids.filter(id => !states.some(s => s.entity_id === id));
+        if (missing.length) throw new BadRequestException(`Entity tidak ditemukan di Home Assistant: ${missing.join(', ')}. Muat ulang daftar entity.`);
       }
       await this.devices.update(device.id, { accessories: clean });
       return clean;

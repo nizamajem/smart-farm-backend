@@ -157,6 +157,48 @@ test('HA owns nutrient parameters, bidirectional reads, guarded writes and manua
       for(const [key,state]of saved)states.get(key).state=state;
       allowed=true;
     });
+    await t.test('pH has its own mode and min/max helpers, with no AB writes',async()=>{
+      states.get(map.enabled).state='off';
+      const phMap={...map,targetPh:'',phEnabled:'input_boolean.gh1_ph_otomatis',
+        phMin:'input_number.gh1_ph_minimum',phMax:'input_number.gh1_ph_maksimum',
+        phRunSeconds:'input_number.gh1_durasi_dosis_ph',phSettleSeconds:'input_number.gh1_waktu_pengadukan_ph'};
+      add(phMap.phEnabled,'off');add(phMap.phMin,5.5,{min:0,max:14,step:.1});
+      add(phMap.phMax,6.5,{min:0,max:14,step:.1});
+      add(phMap.phRunSeconds,20,{min:1,max:60,step:1,unit_of_measurement:'s'});
+      add(phMap.phSettleSeconds,180,{min:1,max:3600,step:1,unit_of_measurement:'s'});
+      await assert.rejects(ha.saveMapping(d.id,{...phMap,phMax:''}),/minimum dan maksimum/);
+      await assert.rejects(ha.saveMapping(d.id,{...phMap,phEnabled:map.enabled}),/berbeda/);
+      d=await ha.saveMapping(d.id,phMap);
+      calls.length=0;
+      assert.equal((await ha.phStatus(d)).settings.phMin,5.5);
+      await ha.setMode(d,true,'ph');
+      assert.equal(states.get(map.enabled).state,'off');
+      assert.equal((await ha.phStatus(d)).enabled,true);
+      const before=calls.length;
+      await assert.rejects(ha.savePh(d,{phMin:7,phMax:6}),/minimum/);
+      await assert.rejects(ha.savePh(d,{phMin:5.55}),/langkah/);
+      await assert.rejects(ha.savePh(d,{targetPh:6}),/minimum dan maksimum/);
+      assert.equal(calls.length,before);
+      // AB helpers can be unavailable while independent pH settings still work.
+      const ppm=states.get(map.targetPpm).state;states.get(map.targetPpm).state='unavailable';
+      const result=await ha.savePh(d,{phMin:5.8,phMax:6.8,upSeconds:15,downSeconds:15,settleSeconds:240});
+      assert.equal(result.enabled,true);assert.equal(result.settings.phMin,5.8);
+      assert.equal(states.get(map.enabled).state,'off');
+      assert.deepEqual(calls.map(c=>c.entity_id),[phMap.phEnabled,phMap.phMin,phMap.phMax,phMap.phRunSeconds,phMap.phSettleSeconds]);
+      states.get(phMap.phMin).state='unavailable';
+      assert.equal((await ha.setMode(d,false,'ph')).config.enabled,false);
+      states.get(phMap.phMin).state='5.8';states.get(map.targetPpm).state=ppm;
+      await ha.setMode(d,true,'ph');
+      await assert.rejects(ha.saveMapping(d.id,{enabled:''}),/Matikan otomatis pH/);
+      await relays.manualSwitch(d.id,1,'ON');
+      assert.equal(states.get(phMap.phEnabled).state,'off','manual takeover also disables pH');
+      await relays.manualSwitch(d.id,1,'OFF');
+      await ha.setMode(d,true,'ph');
+      failEntity=map.enabled;
+      await assert.rejects(ha.disable(d));
+      assert.equal(states.get(phMap.phEnabled).state,'off','pH OFF is attempted even when AB OFF fails');
+      failEntity=undefined;
+    });
     await t.test('mapping changes require OFF and do not enable the local scheduler',async()=>{
       const nutrients=new NutrientsService(devices,{},relays,ha);
       states.get(map.enabled).state='on';states.get('switch.a').state='on';states.get('switch.b').state='on';

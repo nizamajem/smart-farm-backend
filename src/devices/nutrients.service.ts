@@ -31,6 +31,7 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
   status(device: Device) { return { recipe: device.nutrientRecipe && 'version' in device.nutrientRecipe && device.nutrientRecipe.version === 2 ? device.nutrientRecipe : null, legacyRecipe: !!device.nutrientRecipe && !('version' in device.nutrientRecipe), pumps: device.dosingPumps || {}, mix: device.lastMix, phDose: device.lastPhDose }; }
 
   phAutomationStatus(device: Device) {
+    if (device.haNutrients?.phEnabled && this.haNutrients) return this.haNutrients.phStatus(device);
     return {
       settings: device.phAutomationDraft ?? null,
       configured: false, enabled: false, status: 'not_configured',
@@ -41,10 +42,19 @@ export class NutrientsService implements OnModuleInit, OnModuleDestroy {
   async savePhAutomationDraft(id: number, settings: PhAutomationSettingsDto) {
     const device = await this.devices.findOneByOrFail({id});
     if (device.growingMedium === 'soil') throw new BadRequestException('Media tanah tidak menggunakan otomatisasi pH.');
-    const draft = {targetPh: settings.targetPh, upSeconds: settings.upSeconds,
+    if (device.haNutrients?.phEnabled && this.haNutrients) return this.haNutrients.savePh(device, settings);
+    if (settings.phMin !== undefined || settings.phMax !== undefined) {
+      if (!Number.isFinite(settings.phMin) || !Number.isFinite(settings.phMax) || settings.phMin! >= settings.phMax!) throw new BadRequestException('Isi pH minimum dan maksimum; minimum harus lebih kecil.');
+    }
+    const draft = {...(settings.phMin !== undefined ? {phMin: settings.phMin, phMax: settings.phMax} : {targetPh: settings.targetPh}), upSeconds: settings.upSeconds,
       downSeconds: settings.downSeconds, settleSeconds: settings.settleSeconds};
     await this.devices.update(id, {phAutomationDraft: draft});
     return this.phAutomationStatus({...device, phAutomationDraft: draft});
+  }
+
+  async phAutomationMode(device: Device, enabled?: boolean) {
+    if (!this.haNutrients) throw new ConflictException('Kontrol Home Assistant belum tersedia.');
+    return enabled === undefined ? this.haNutrients.mode(device, 'ph') : this.haNutrients.setMode(device, enabled, 'ph');
   }
 
   phPlan(device: Device, channel: 'phUp' | 'phDown', ml: number) {

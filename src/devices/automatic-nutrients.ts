@@ -16,6 +16,8 @@ export class HstStage extends NutrientRange {
   @IsOptional() @IsNumber() @Min(0.01) @Max(13.99) targetPh: number;
 }
 export class AutomaticNutrientsDto extends NutrientRange {
+  @IsOptional() @IsInt() @Min(1) @Max(60) phRunSeconds?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(3600) phSettleSeconds?: number;
   @IsOptional() @IsInt() @Min(0) @Max(3650) fromDay?: number;
   @IsOptional() @IsInt() @Min(0) @Max(3650) toDay?: number;
   @IsOptional() @IsArray() @ArrayMaxSize(50) @ValidateNested({each:true}) @Type(() => HstStage) stages?: HstStage[];
